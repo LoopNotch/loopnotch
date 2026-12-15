@@ -1,0 +1,19 @@
+LoopNotch 0.3.1
+
+Open LoopNotch.html in a desktop browser. In the Atlas demo select the auth test.
+Expand the first and last runs. Did the passing result confirm the fix on the original branch?
+
+To try importing, choose Import logs and select all four files in examples together.
+They form a second, independent example with three matching failures and one passing run.
+Use Clear when finished. Do not send private logs or screenshots in a public issue.
+
+Откройте LoopNotch.html в настольном браузере. В демо Atlas выберите тест авторизации.
+Раскройте первый и последний запуски. Подтверждает ли успешный запуск исправление на исходной ветке?
+
+Чтобы проверить импорт, выберите «Импорт журналов» и загрузите все четыре файла из examples вместе.
+Это отдельный пример с тремя одинаковыми ошибками и одним успешным запуском.
+Когда закончите, нажмите «Очистить». Не публикуйте рабочие журналы или снимки экрана с данными проекта.
+
+LoopNotch · Mozilla Public License 2.0 (LICENSE)
+Source code / Исходный код
+https://github.com/LoopNotch/loopnotch/tree/v0.3.1

@@ -1,0 +1,756 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { describe, expect, it, vi } from 'vitest';
+import { analyze } from '../src/core/analyze';
+import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
+import { createAtlasDemoEvents } from '../src/demo/sampleData';
+import { detectInitialLocale, getDictionary } from '../src/i18n/index';
+import {
+  buildCaseFactBundle,
+  buildCaseHandoff,
+  buildReportFactBundle,
+  buildReportHandoff,
+  copyTextExplicitly,
+  createDraftStore,
+  getDefaultSelection,
+  sanitizeAgentName,
+  toSafeCaseFact,
+  toSafeCheckRow,
+} from '../src/handoff/index';
+
+function makeEvent(overrides: Partial<RunEvent> = {}): RunEvent {
+  const startedAt = overrides.startedAt ?? 1_700_000_000_000;
+  const status: RunStatus = overrides.status ?? 'ok';
+  return {
+    agent: 'Codex',
+    sessionId: 'sess-secret-id',
+    callId: `call-secret-${startedAt}`,
+    cwd: '/Users/dev/secret-project-path',
+    cmd: 'pytest -q tests/secret_file.py --token=supersecret',
+    startedAt,
+    completedAt: startedAt + 1000,
+    t: startedAt,
+    status,
+    statusReason: status === 'ok' ? 'exit_zero' : 'exit_nonzero',
+    ok: status === 'ok' ? true : status === 'error' ? false : null,
+    output: status === 'error' ? 'RAW_LOG_TRACEBACK_SECRET_VALUE' : '4 passed',
+    outputTruncated: false,
+    model: 'secret-internal-model-v9',
+    fileSlot: 1,
+    fileName: 'secret-rollout-log.jsonl',
+    callRef: 'Строка 42',
+    resultRef: 'Строка 43',
+    ...overrides,
+  };
+}
+
+describe('handoff safety, selection, templates, draftStore, and clipboard', () => {
+  it('sanitizes agent names against ALLOWED_AGENTS', () => {
+    expect(sanitizeAgentName('Codex')).toBe('Codex');
+    expect(sanitizeAgentName('Claude Code')).toBe('Claude Code');
+    expect(sanitizeAgentName('OpenCode')).toBe('OpenCode');
+    expect(sanitizeAgentName('Antigravity')).toBe('Antigravity');
+    expect(sanitizeAgentName('CustomAgent')).toBe('другой инструмент');
+  });
+
+  it('toSafeCaseFact never leaks raw cmd, cwd, fileName, sessionId, callId, model, or log output', () => {
+    const report = analyze([
+      makeEvent({ sessionId: 'CANARY_SID_1', callId: 'CANARY_CID_1', status: 'error', startedAt: 1000 }),
+      makeEvent({ sessionId: 'CANARY_SID_2', callId: 'CANARY_CID_2', status: 'error', startedAt: 2000 }),
+    ]);
+    const group = report.groups[0]!;
+    const factDefault = toSafeCaseFact(group);
+    expect(factDefault.safeLabel).toBe('команда 1');
+
+    const factCustom = toSafeCaseFact(group, 'проверка цен');
+    expect(factCustom.safeLabel).toBe('проверка цен (команда 1)');
+
+    const { groupKey: _opaqueKey, ...factWithoutKey } = factDefault;
+    const serialized = JSON.stringify(factWithoutKey);
+    for (const forbidden of [
+      'pytest',
+      'secret_file.py',
+      'supersecret',
+      '/Users/dev/secret-project-path',
+      'secret-rollout-log.jsonl',
+      'CANARY_SID_1',
+      'CANARY_CID_1',
+      'secret-internal-model-v9',
+      'RAW_LOG_TRACEBACK_SECRET_VALUE',
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+  });
+
+  it('getDefaultSelection selects project with highest-priority unresolved error and excludes non-error cases', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      // Project 1: only recovered + routine success + unknown + canceled
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-rec', sessionId: 's1', status: 'error', startedAt: t }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-rec', sessionId: 's2', status: 'ok', startedAt: t + 100 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-ok', sessionId: 's1', status: 'ok', startedAt: t + 200 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-ok', sessionId: 's2', status: 'ok', startedAt: t + 300 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-unk', sessionId: 's1', status: 'ok', startedAt: t + 400 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-unk', sessionId: 's2', status: 'unknown', startedAt: t + 500 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-can', sessionId: 's1', status: 'ok', startedAt: t + 600 }),
+      makeEvent({ cwd: '/proj-1', cmd: 'cmd-can', sessionId: 's2', status: 'canceled', startedAt: t + 700 }),
+      // Project 2: unresolved repeated error + routine success
+      makeEvent({ cwd: '/proj-2', cmd: 'cmd-fail', sessionId: 's3', status: 'error', output: 'boom', startedAt: t + 800 }),
+      makeEvent({ cwd: '/proj-2', cmd: 'cmd-fail', sessionId: 's4', status: 'error', output: 'boom', startedAt: t + 900 }),
+      makeEvent({ cwd: '/proj-2', cmd: 'cmd-pass', sessionId: 's3', status: 'ok', startedAt: t + 1000 }),
+      makeEvent({ cwd: '/proj-2', cmd: 'cmd-pass', sessionId: 's4', status: 'ok', startedAt: t + 1100 }),
+    ]);
+
+    const sel = getDefaultSelection(report);
+    expect(sel.allowMixProjects).toBe(false);
+    expect(sel.selectedProjectId).toBe(2);
+    expect(sel.selectedGroupKeys).toEqual([JSON.stringify(['/proj-2', 'cmd-fail'])]);
+
+    // If preferredProjectId=1 is requested (no unresolved error), selectedGroupKeys must be empty
+    const selProj1 = getDefaultSelection(report, 1);
+    expect(selProj1.selectedProjectId).toBe(1);
+    expect(selProj1.selectedGroupKeys).toEqual([]);
+  });
+
+  it('enforces project isolation in buildReportFactBundle when allowMixProjects is false', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({ cwd: '/p1', cmd: 'c1', sessionId: 's1', status: 'error', startedAt: t }),
+      makeEvent({ cwd: '/p2', cmd: 'c2', sessionId: 's2', status: 'error', startedAt: t + 100 }),
+    ]);
+
+    const bundleIsolated = buildReportFactBundle(report, {
+      selectedProjectId: 1,
+      allowMixProjects: false,
+      selectedGroupKeys: report.groups.map((g) => g.key),
+    });
+    expect(bundleIsolated.cases).toHaveLength(1);
+    expect(bundleIsolated.cases[0]!.projectId).toBe(1);
+    expect(bundleIsolated.multipleProjectsMixed).toBe(false);
+
+    const bundleMixed = buildReportFactBundle(report, {
+      selectedProjectId: 'all',
+      allowMixProjects: true,
+      selectedGroupKeys: report.groups.map((g) => g.key),
+    });
+    expect(bundleMixed.cases).toHaveLength(2);
+    expect(bundleMixed.multipleProjectsMixed).toBe(true);
+  });
+
+  it('generates brief, checklist, and continuation_prompt without leaking raw fields or forbidding reruns', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({ agent: 'Codex', sessionId: 's1', status: 'error', output: 'RAW_ERR', startedAt: t }),
+      makeEvent({ agent: 'Claude Code', sessionId: 's2', status: 'error', output: 'RAW_ERR', startedAt: t + 100 }),
+      makeEvent({ agent: 'OpenCode', sessionId: 's3', status: 'error', output: 'RAW_ERR', startedAt: t + 200 }),
+      makeEvent({ agent: 'Antigravity' as AgentName, sessionId: 's4', status: 'ok', startedAt: t + 300 }),
+    ]);
+    const group = report.groups[0]!;
+
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      const { text } = buildCaseHandoff(group, preset, {
+        taskGoal: 'Проверить расчёт цен',
+      });
+
+      expect(text).toContain('команда 1');
+      expect(text).toContain('Antigravity');
+      expect(text).not.toContain('pytest');
+      expect(text).not.toContain('secret_file.py');
+      expect(text).not.toContain('/Users/dev/secret-project-path');
+      expect(text).not.toContain('RAW_ERR');
+      expect(text).not.toContain('secret-internal-model-v9');
+      expect(text).not.toContain('запрещено');
+      expect(text).not.toContain('нельзя запускать');
+    }
+
+    const { text: briefText } = buildCaseHandoff(group, 'brief', {
+      customLabel: 'проверка цен',
+    });
+    expect(briefText).toContain('проверка цен (команда 1)');
+    expect(briefText).toContain('4 раза в 4 сессиях');
+    expect(briefText).toContain('3 неудачных запуска с одинаковым выводом ошибки');
+    expect(briefText).toContain('Последний запуск в Antigravity прошёл успешно');
+  });
+
+  it('continuation_prompt emits ONLY non-empty sections in exact order', () => {
+    const t = 1_700_000_000_000;
+    // Case with no taskGoal, no matched errors, no verifiedChecks/passed runs, no unknown/truncated
+    const reportSimple = analyze([
+      makeEvent({ cwd: '/p', cmd: 'run-x', sessionId: 's1', status: 'error', output: 'errA', startedAt: t }),
+      makeEvent({ cwd: '/p', cmd: 'run-x', sessionId: 's2', status: 'error', output: 'errB', startedAt: t + 100 }),
+    ]);
+
+    const simpleOut = buildReportHandoff(
+      reportSimple,
+      getDefaultSelection(reportSimple),
+      'continuation_prompt'
+    ).text;
+
+    expect(simpleOut).not.toContain('## Цель задачи (пояснение пользователя)');
+    expect(simpleOut).toContain('## Подтверждённые результаты предыдущих запусков');
+    expect(simpleOut).not.toContain('## Обнаруженные повторяющиеся ошибки');
+    expect(simpleOut).not.toContain('## Последние успешные проверки');
+    expect(simpleOut).toContain('## Актуальные проблемы');
+    expect(simpleOut).not.toContain('## Результаты, которые не удалось подтвердить');
+    expect(simpleOut).toContain('## Рекомендуемые следующие действия');
+    expect(simpleOut).toContain('## Ограничения достоверности');
+
+    // Case with ALL 8 sections present
+    const reportFull = analyze([
+      makeEvent({ cwd: '/p', cmd: 'npm test', sessionId: 's1', status: 'ok', startedAt: t }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's1', status: 'error', output: 'same', startedAt: t + 100 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's2', status: 'error', output: 'same', startedAt: t + 200 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's3', status: 'error', output: '', startedAt: t + 300 }),
+    ]);
+
+    const fullOut = buildReportHandoff(
+      reportFull,
+      getDefaultSelection(reportFull),
+      'continuation_prompt',
+      { taskGoal: 'Стабилизировать тесты' }
+    ).text;
+
+    const expectedHeaders = [
+      '## Цель задачи (пояснение пользователя)',
+      '## Подтверждённые результаты предыдущих запусков',
+      '## Обнаруженные повторяющиеся ошибки',
+      '## Последние успешные проверки',
+      '## Актуальные проблемы',
+      '## Результаты, которые не удалось подтвердить',
+      '## Рекомендуемые следующие действия',
+      '## Ограничения достоверности',
+    ];
+
+    let lastIdx = -1;
+    for (const h of expectedHeaders) {
+      const idx = fullOut.indexOf(h);
+      expect(idx, `missing header: ${h}`).toBeGreaterThan(lastIdx);
+      lastIdx = idx;
+    }
+  });
+
+  it('buildCaseFactBundle flags incomplete and truncated error data', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({ sessionId: 's1', status: 'error', output: 'trunc', outputTruncated: true, startedAt: t }),
+      makeEvent({ sessionId: 's2', status: 'canceled', output: '', startedAt: t + 100 }),
+    ]);
+    const bundle = buildCaseFactBundle(report.groups[0]!);
+    expect(bundle.hasTruncatedData).toBe(true);
+    expect(bundle.hasIncompleteData).toBe(true);
+  });
+
+  it('draftStore protects manual edits and handles regeneration lifecycle', () => {
+    const store = createDraftStore();
+    store.setTaskGoal('Исправить тест');
+    expect(store.getTaskGoal()).toBe('Исправить тест');
+
+    store.setCustomLabel('k1', 'тесты цен');
+    expect(store.getCustomLabel('k1')).toBe('тесты цен');
+    expect(store.getCustomLabelsRecord()).toEqual({ k1: 'тесты цен' });
+
+    const initial = store.syncGenerated('case:k1', 'brief', 'Generated v1');
+    expect(initial.pendingRegeneration).toBe(false);
+    expect(initial.entry.text).toBe('Generated v1');
+    expect(initial.entry.isDirty).toBe(false);
+
+    // Non-dirty draft updates silently
+    const cleanUpdate = store.syncGenerated('case:k1', 'brief', 'Generated v2');
+    expect(cleanUpdate.pendingRegeneration).toBe(false);
+    expect(cleanUpdate.entry.text).toBe('Generated v2');
+
+    // Manual edit marks dirty
+    const edited = store.updateManualText('case:k1', 'brief', 'My manual text');
+    expect(edited.isDirty).toBe(true);
+
+    // Changed generation on dirty draft must NOT overwrite manual edits
+    const blocked = store.syncGenerated('case:k1', 'checklist', 'Generated checklist v3');
+    expect(blocked.pendingRegeneration).toBe(true);
+    expect(blocked.pendingText).toBe('Generated checklist v3');
+    expect(blocked.entry.text).toBe('My manual text');
+    expect(store.hasPendingRegeneration('case:k1')).toBe(true);
+
+    // Keep manual edits clears pending without discarding user text
+    store.keepManualEdits('case:k1');
+    expect(store.hasPendingRegeneration('case:k1')).toBe(false);
+    expect(store.getDraft('case:k1')?.text).toBe('My manual text');
+
+    // Another regeneration change triggers pending again, then applyRegeneration updates it
+    const pending2 = store.syncGenerated('case:k1', 'continuation_prompt', 'Generated prompt v4');
+    expect(pending2.pendingRegeneration).toBe(true);
+    const applied = store.applyRegeneration('case:k1');
+    expect(applied?.text).toBe('Generated prompt v4');
+    expect(applied?.isDirty).toBe(false);
+
+    // resetToGenerated restores baseText
+    store.updateManualText('case:k1', 'continuation_prompt', 'Temp edit');
+    const reset = store.resetToGenerated('case:k1');
+    expect(reset?.text).toBe('Generated prompt v4');
+    expect(reset?.isDirty).toBe(false);
+
+    store.clearAll();
+    expect(store.getTaskGoal()).toBe('');
+    expect(store.getCustomLabelsRecord()).toEqual({});
+    expect(store.getDraft('case:k1')).toBeNull();
+  });
+
+  it('copyTextExplicitly supports clipboard API, execCommand fallback, and manual_select fallback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const r1 = await copyTextExplicitly('hello');
+    expect(r1.ok).toBe(true);
+    expect(r1.method).toBe('clipboard_api');
+    expect(writeText).toHaveBeenCalledWith('hello');
+
+    // Fallback to execCommand when clipboard API rejects
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    const execCommand = vi.fn().mockReturnValue(true);
+    vi.stubGlobal('document', { execCommand });
+
+    const textareaMock = {
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+    } as unknown as HTMLTextAreaElement;
+
+    const r2 = await copyTextExplicitly('hello', textareaMock);
+    expect(r2.ok).toBe(true);
+    expect(r2.method).toBe('exec_command');
+    expect(textareaMock.select).toHaveBeenCalled();
+
+    // Final manual_select fallback when execCommand fails
+    vi.stubGlobal('document', { execCommand: vi.fn().mockReturnValue(false) });
+    const r3 = await copyTextExplicitly('hello', textareaMock);
+    expect(r3.ok).toBe(false);
+    expect(r3.method).toBe('manual_select');
+    expect(textareaMock.setSelectionRange).toHaveBeenCalledWith(0, 5);
+
+    const rEn = await copyTextExplicitly('hello', textareaMock, 'en');
+    expect(rEn.ok).toBe(false);
+    expect(rEn.message).toContain('Clipboard'.toLowerCase());
+
+    vi.unstubAllGlobals();
+  });
+
+  it('supports RU and EN dictionaries and initial locale detection', () => {
+    vi.stubGlobal('navigator', { language: 'ru-RU' });
+    expect(detectInitialLocale()).toBe('ru');
+
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    expect(detectInitialLocale()).toBe('en');
+
+    vi.unstubAllGlobals();
+
+    const ruDict = getDictionary('ru');
+    const enDict = getDictionary('en');
+    expect(ruDict.classifications.cross_branch_unconfirmed).toBeTruthy();
+    expect(enDict.classifications.cross_branch_unconfirmed).toBeTruthy();
+    expect(Object.keys(ruDict.freshness.labels)).toHaveLength(6);
+    expect(Object.keys(enDict.freshness.labels)).toHaveLength(6);
+  });
+
+  it('never leaks gitBranch or gitCommit in SafeCaseFact, SafeCheckRow, or default generated handoff text', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's1',
+        status: 'error',
+        output: 'Auth failure secret trace',
+        gitBranch: 'feat/secret-branch-name',
+        gitCommit: 'deadbeef1234',
+        startedAt: t,
+      }),
+      makeEvent({
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's2',
+        status: 'ok',
+        gitBranch: 'main-secret-branch',
+        gitCommit: 'cafe98765432',
+        startedAt: t + 1000,
+      }),
+    ]);
+
+    const group = report.groups[0]!;
+    const fact = toSafeCaseFact(group, undefined, 'en');
+    const checkRow = toSafeCheckRow(report.projects[0]!.checks[0]!, undefined, 'en');
+    const { groupKey: _opaqueKey, ...factWithoutKey } = fact;
+
+    const serialized = JSON.stringify({ factWithoutKey, checkRow });
+    for (const forbidden of [
+      'feat/secret-branch-name',
+      'main-secret-branch',
+      'deadbeef1234',
+      'cafe98765432',
+      'pytest',
+      'test_auth.py',
+      'Auth failure secret trace',
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+
+    for (const locale of ['ru', 'en'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const { text } = buildCaseHandoff(group, preset, { locale });
+        expect(text).not.toContain('feat/secret-branch-name');
+        expect(text).not.toContain('main-secret-branch');
+        expect(text).not.toContain('deadbeef1234');
+        expect(text).not.toContain('cafe98765432');
+      }
+    }
+  });
+
+  it('getDefaultSelection auto-selects cross_branch_unconfirmed cases', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({
+        cwd: '/proj-cb',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's1',
+        status: 'error',
+        output: 'err',
+        gitBranch: 'feat/auth',
+        startedAt: t,
+      }),
+      makeEvent({
+        cwd: '/proj-cb',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's2',
+        status: 'ok',
+        gitBranch: 'main',
+        startedAt: t + 1000,
+      }),
+    ]);
+
+    expect(report.groups[0]!.classification).toBe('cross_branch_unconfirmed');
+    const sel = getDefaultSelection(report);
+    expect(sel.selectedGroupKeys).toEqual([report.groups[0]!.key]);
+  });
+
+  it('describes multi-cluster errors (A -> A -> B -> B) separately in RU and EN without claiming 4 identical errors', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({ cmd: 'tsc --noEmit', sessionId: 's1', status: 'error', output: 'TS2345 err A', startedAt: t }),
+      makeEvent({ cmd: 'tsc --noEmit', sessionId: 's2', status: 'error', output: 'TS2345 err A', startedAt: t + 100 }),
+      makeEvent({ cmd: 'tsc --noEmit', sessionId: 's3', status: 'error', output: 'TS2322 err B', startedAt: t + 200 }),
+      makeEvent({ cmd: 'tsc --noEmit', sessionId: 's4', status: 'error', output: 'TS2322 err B', startedAt: t + 300 }),
+    ]);
+
+    const group = report.groups[0]!;
+    expect(group.errorClusters).toHaveLength(2);
+
+    const ruBrief = buildCaseHandoff(group, 'brief', { locale: 'ru' }).text;
+    expect(ruBrief).toContain('2 отдельные группы совпавших ошибок');
+    expect(ruBrief).toContain('группа №1 (2 раза)');
+    expect(ruBrief).toContain('группа №2 (2 раза)');
+    expect(ruBrief).not.toContain('4 неудачных запуска с одинаковым');
+
+    const enBrief = buildCaseHandoff(group, 'brief', { locale: 'en' }).text;
+    expect(enBrief).toContain('2 separate matching error groups');
+    expect(enBrief).toContain('group #1 (2 runs)');
+    expect(enBrief).toContain('group #2 (2 runs)');
+    expect(enBrief).not.toContain('4 failed runs with the same');
+
+    const enPrompt = buildCaseHandoff(group, 'continuation_prompt', { locale: 'en' }).text;
+    expect(enPrompt).toContain('## Repeated errors detected');
+    expect(enPrompt).toContain('2 separate matching error groups');
+  });
+
+  it('generates targeted cross-branch unconfirmed wording and freshness + uncommitted caveats in RU and EN', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({
+        agent: 'Codex',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's1',
+        status: 'error',
+        output: 'FileNotFoundError',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: 'f4e3d2c',
+        startedAt: t,
+      }),
+      makeEvent({
+        agent: 'Claude Code',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's2',
+        status: 'error',
+        output: 'FileNotFoundError',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: 'f4e3d2c',
+        startedAt: t + 100,
+      }),
+      makeEvent({
+        agent: 'OpenCode',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's3',
+        status: 'error',
+        output: 'FileNotFoundError',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: 'f4e3d2c',
+        startedAt: t + 200,
+      }),
+      makeEvent({
+        agent: 'Antigravity',
+        cmd: 'pytest tests/test_auth.py -q',
+        sessionId: 's4',
+        status: 'ok',
+        gitBranch: 'main',
+        gitCommit: '9a8b7c6',
+        startedAt: t + 300,
+      }),
+      makeEvent({
+        agent: 'Codex',
+        cmd: 'pytest tests/test_payments.py -q',
+        sessionId: 's5',
+        status: 'ok',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: 'f4e3d2c',
+        startedAt: t + 400,
+      }),
+    ]);
+
+    const authGroup = report.groups.find((g) => g.cmd.includes('test_auth'))!;
+    const ruBrief = buildCaseHandoff(authGroup, 'brief', {
+      customLabel: 'Проверка авторизации',
+      locale: 'ru',
+    }).text;
+    expect(ruBrief).toContain('завершилась одинаковой ошибкой трижды');
+    expect(ruBrief).toContain('на другой ветке');
+    expect(ruBrief).toContain('Для ветки, на которой произошла ошибка, исправление не подтверждено');
+    expect(ruBrief).toContain('повтори только проверку «Проверка авторизации» (команда 1)');
+    expect(ruBrief).toContain('Незафиксированные локальные изменения');
+
+    const enBrief = buildCaseHandoff(authGroup, 'brief', {
+      customLabel: 'Auth check',
+      locale: 'en',
+    }).text;
+    expect(enBrief).toContain('failed with the same error 3 times');
+    expect(enBrief).toContain('happened on a different branch');
+    expect(enBrief).toContain('The fix is not confirmed for the branch where the error occurred');
+    expect(enBrief).toContain('re-run only Auth check');
+    expect(enBrief).toContain('Uncommitted local changes');
+
+    const reportEnPrompt = buildReportHandoff(
+      report,
+      getDefaultSelection(report),
+      'continuation_prompt',
+      { locale: 'en' }
+    ).text;
+    expect(reportEnPrompt).toContain('## Active issues');
+    expect(reportEnPrompt).toContain('uncommitted changes');
+    expect(reportEnPrompt).toContain('matches known code version');
+    expect(reportEnPrompt).toContain('different branch');
+  });
+
+  it('Atlas demo dataset covers cross-branch, multi-cluster, all key freshness states, and excludes git status from checks', () => {
+    const report = analyze(createAtlasDemoEvents());
+    const project = report.projects[0]!;
+    expect(project.latestGitBranch).toBe('feat/auth-refresh');
+    expect(project.latestGitCommit).toBe('f4e3d2c');
+
+    const byCmd = new Map(report.groups.map((g) => [g.cmd, g]));
+    expect(byCmd.get('pytest tests/test_auth.py -q')?.classification).toBe('cross_branch_unconfirmed');
+    expect(byCmd.get('pytest tests/test_auth.py -q')?.freshness).toBe('different_branch');
+    expect(byCmd.get('tsc --noEmit')?.clusterCount).toBe(2);
+    expect(byCmd.get('tsc --noEmit')?.freshness).toBe('needs_attention');
+    expect(byCmd.get('npm run build')?.freshness).toBe('different_branch');
+    expect(byCmd.get('pytest tests/test_payments.py -q')?.freshness).toBe('matches_known_version');
+    expect(byCmd.get('vitest run tests/import.spec.ts')?.freshness).toBe('version_unknown');
+    expect(byCmd.get('git status -sb')?.isVerificationCheck).toBe(false);
+    expect(project.checks.some((c) => c.cmd.startsWith('git status'))).toBe(false);
+  });
+
+  it('02-unknown: never claims different or same branch when branch metadata is missing, and preserves passing run', () => {
+    const t = 1_700_000_000_000;
+    const missingPassReport = analyze([
+      makeEvent({
+        cwd: '/demo/sample',
+        cmd: 'pytest',
+        sessionId: 's1',
+        status: 'error',
+        output: 'failed',
+        gitBranch: 'feature',
+        gitCommit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        startedAt: t,
+      }),
+      makeEvent({
+        cwd: '/demo/sample',
+        cmd: 'pytest',
+        sessionId: 's2',
+        status: 'ok',
+        gitBranch: null,
+        gitCommit: null,
+        startedAt: t + 2000,
+      }),
+    ]);
+
+    const sel = getDefaultSelection(missingPassReport);
+    expect(sel.selectedGroupKeys).toHaveLength(1);
+
+    for (const locale of ['ru', 'en'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const caseOut = buildCaseHandoff(missingPassReport.groups[0]!, preset, { locale }).text;
+        const repOut = buildReportHandoff(missingPassReport, sel, preset, { locale }).text;
+
+        for (const text of [caseOut, repOut]) {
+          expect(text).not.toContain('feature');
+          expect(text).not.toContain('на другой ветке');
+          expect(text).not.toContain('different branch');
+          if (locale === 'ru') {
+            expect(text).toMatch(/успеш/i);
+            expect(text).toContain('ветку успешного запуска установить нельзя');
+          } else {
+            expect(text).toMatch(/passed/i);
+            expect(text).toMatch(/branch of the passing run could not be determined|passing run branch unknown/i);
+          }
+        }
+      }
+    }
+
+    // Inverse: error branch unknown, passing run on main
+    const missingErrReport = analyze([
+      makeEvent({ cwd: '/demo/sample', cmd: 'pytest', sessionId: 's1', status: 'error', output: 'failed', gitBranch: null, gitCommit: null, startedAt: t }),
+      makeEvent({ cwd: '/demo/sample', cmd: 'pytest', sessionId: 's2', status: 'ok', gitBranch: 'main', gitCommit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', startedAt: t + 2000 }),
+    ]);
+
+    for (const locale of ['ru', 'en'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const text = buildCaseHandoff(missingErrReport.groups[0]!, preset, { locale }).text;
+        expect(text).not.toContain('main');
+        expect(text).not.toContain('на другой ветке');
+        expect(text).not.toContain('different branch');
+        if (locale === 'ru') {
+          expect(text).toContain('ветку');
+          expect(text).toMatch(/не подтверждено|нельзя подтвердить/i);
+        } else {
+          expect(text).toMatch(/failing run/i);
+        }
+      }
+    }
+  });
+
+  it('03-known: unambiguously distinguishes latest run version match vs unconfirmed failing branch across all templates without current branch assumptions', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({
+        cwd: '/demo/sample',
+        cmd: 'pytest',
+        sessionId: 's1',
+        status: 'error',
+        output: 'failed',
+        gitBranch: 'feature',
+        gitCommit: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        startedAt: t,
+      }),
+      makeEvent({
+        cwd: '/demo/sample',
+        cmd: 'pytest',
+        sessionId: 's2',
+        status: 'ok',
+        gitBranch: 'main',
+        gitCommit: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        startedAt: t + 2000,
+      }),
+    ]);
+
+    const group = report.groups[0]!;
+    const sel = getDefaultSelection(report);
+
+    for (const locale of ['ru', 'en'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const caseOut = buildCaseHandoff(group, preset, { locale }).text;
+        const repOut = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseOut, repOut]) {
+          expect(text).not.toContain('feature');
+          expect(text).not.toContain('main');
+          expect(text).not.toContain('aaaaaaaaaaaaaaaa');
+          expect(text).not.toContain('bbbbbbbbbbbbbbbb');
+          expect(text).not.toContain('текущей ветки');
+          expect(text).not.toContain('current branch');
+          expect(text).not.toContain(') (');
+          if (locale === 'ru') {
+            expect(text).toMatch(/совпадает (?:с последней )?известн(?:ая|ой) верси(?:я|ей) кода/i);
+            expect(text).toContain('для ветки, на которой произошла ошибка, исправление не подтверждено'.toLowerCase().slice(10));
+          } else {
+            expect(text).toMatch(/matches (?:the )?latest known code version|matches known code version/i);
+            expect(text).toMatch(/not confirmed for the (?:branch where the error occurred|failing branch)/i);
+          }
+        }
+      }
+    }
+
+    // 01-dotted style (same_branch_commit_unknown + successOnDifferentBranch) never emits unqualified "та же ветка"
+    const dottedLike = analyze([
+      makeEvent({ cwd: '/demo/sample', cmd: 'pytest', sessionId: 's1', status: 'error', output: 'bad', gitBranch: 'release/1.2', startedAt: t }),
+      makeEvent({ cwd: '/demo/sample', cmd: 'pytest', sessionId: 's2', status: 'ok', gitBranch: 'release/1.3', startedAt: t + 2000 }),
+    ]);
+    const dottedSel = getDefaultSelection(dottedLike);
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      const ruCase = buildCaseHandoff(dottedLike.groups[0]!, preset, { locale: 'ru' }).text;
+      const ruRep = buildReportHandoff(dottedLike, dottedSel, preset, { locale: 'ru' }).text;
+      for (const text of [ruCase, ruRep]) {
+        expect(text).not.toContain('актуальность: та же ветка');
+        expect(text).not.toContain('— та же ветка');
+        expect(text).not.toContain(') (');
+      }
+    }
+  });
+
+  it('checks all 3 templates in RU and EN for grammatical correctness and Актуальность terminology', () => {
+    const t = 1_700_000_000_000;
+    const report = analyze([
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's1', status: 'error', output: 'err1', startedAt: t }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's2', status: 'error', output: 'err1', startedAt: t + 2000 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's3', status: 'error', output: 'err1', startedAt: t + 4000 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's4', status: 'error', output: 'err1', startedAt: t + 6000 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's5', status: 'error', output: 'err1', startedAt: t + 8000 }),
+      makeEvent({ cwd: '/p', cmd: 'pytest', sessionId: 's6', status: 'error', output: 'err2', startedAt: t + 10000 }),
+      makeEvent({ cwd: '/p', cmd: 'npm test', sessionId: 's1', status: 'ok', gitBranch: 'main', startedAt: t + 12000 }),
+      makeEvent({ cwd: '/p', cmd: 'tsc', sessionId: 's1', status: 'error', output: 'e', gitBranch: 'feat', startedAt: t + 14000 }),
+      makeEvent({ cwd: '/p', cmd: 'tsc', sessionId: 's2', status: 'ok', gitBranch: 'main', startedAt: t + 16000 }),
+    ]);
+
+    const sel = {
+      selectedProjectId: 1,
+      allowMixProjects: false,
+      selectedGroupKeys: report.groups.map((g) => g.key),
+    };
+
+    const forbiddenRu = [
+      'журналале',
+      'повтори только команда ',
+      'повторить только команда ',
+      'Свежесть',
+      'свежесть',
+      'для команда ',
+      '5 раза',
+      '2 неудачных запусков',
+      'Зафиксирована 2 ошибки',
+      'Зафиксирована 5 ошибок',
+      'Зафиксирована 6 неудачных',
+    ];
+    const forbiddenEn = [
+      'across 1 session',
+      'files or uncommitted changes occurred',
+      '2 failed run ',
+    ];
+
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      const ruCase = buildCaseHandoff(report.groups[0]!, preset, { locale: 'ru' }).text;
+      const ruRep = buildReportHandoff(report, sel, preset, { locale: 'ru' }).text;
+      for (const bad of forbiddenRu) {
+        expect(ruCase).not.toContain(bad);
+        expect(ruRep).not.toContain(bad);
+      }
+
+      const enCase = buildCaseHandoff(report.groups[0]!, preset, { locale: 'en' }).text;
+      const enRep = buildReportHandoff(report, sel, preset, { locale: 'en' }).text;
+      for (const bad of forbiddenEn) {
+        expect(enCase).not.toContain(bad);
+        expect(enRep).not.toContain(bad);
+      }
+    }
+  });
+});

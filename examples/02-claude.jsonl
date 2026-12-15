@@ -1,0 +1,2 @@
+{"type": "assistant", "sessionId": "session2", "cwd": "/demo/sample", "timestamp": "2026-12-15T08:04:00Z", "message": {"content": [{"type": "tool_use", "id": "run2", "name": "Bash", "input": {"command": "pytest -q tests/test_prices.py"}}]}}
+{"type": "user", "sessionId": "session2", "timestamp": "2026-12-15T08:05:00Z", "message": {"content": [{"type": "tool_result", "tool_use_id": "run2", "is_error": true, "content": "FileNotFoundError: fixture.csv"}]}}

@@ -1,0 +1,55 @@
+name: Product feedback
+description: Share quick feedback on how LoopNotch worked for your real AI coding session
+title: '[Feedback]: '
+labels: ['feedback']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### ⚠️ Privacy Warning — NEVER paste raw logs or secrets
+        **NEVER paste raw AI logs, terminal output, API keys, tokens, or private project paths.**
+        Short, high-level notes in your own words are plenty.
+
+  - type: checkboxes
+    id: tools
+    attributes:
+      label: 1. Which AI coding tools did you use?
+      options:
+        - label: Codex
+        - label: Claude Code
+        - label: OpenCode
+        - label: Antigravity
+        - label: Other
+
+  - type: dropdown
+    id: useful_repeat_stop
+    attributes:
+      label: 2. Did the report show a useful repeat or when to stop?
+      options:
+        - Yes — clearly showed a repeat or stale check
+        - Partially — helpful context, but missed something
+        - No — did not surface anything actionable
+    validations:
+      required: true
+
+  - type: textarea
+    id: next_action
+    attributes:
+      label: 3. What next action changed after reading the report?
+      description: For example, re-ran a check on the current branch, switched approach, or passed a cleaner handoff.
+    validations:
+      required: true
+
+  - type: textarea
+    id: friction
+    attributes:
+      label: 4. What felt confusing, slow, or missing?
+      description: Any friction finding logs, reading check freshness, or exporting the handoff.
+
+  - type: checkboxes
+    id: privacy_ack
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: I confirm I have NOT included raw personal logs, secrets, tokens, or private paths.
+          required: true

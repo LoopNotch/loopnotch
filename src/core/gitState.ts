@@ -1,0 +1,508 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import type { GitMetadataSource, RunEvent } from './types';
+
+interface TrackedGitState {
+  branch: string | null;
+  commit: string | null;
+  dirty: boolean | null;
+  source: GitMetadataSource;
+  lastStructuredBranch: string | null;
+  lastStructuredCommit: string | null;
+  gitCmdOverride: boolean;
+}
+
+interface ParsedGitInvocation {
+  subcmd: string;
+  args: string[];
+}
+
+const COMMIT_HEX_RE = /^[0-9a-f]{7,40}$/i;
+const STATUS_SB_HEADER_PREFIX_RE = /^##\s+/;
+const STATUS_SB_NO_COMMITS_PREFIX_RE = /^(?:No commits yet on|Initial commit on)\s+/i;
+const STATUS_LONG_BRANCH_RE = /^On branch\s+(.+)$/m;
+const STATUS_LONG_DETACHED_RE = /^HEAD detached at\s+([0-9a-f]{7,40})/im;
+const STATUS_LONG_CLEAN_RE = /nothing to commit, working (?:tree|directory) clean/i;
+const STATUS_LONG_DIRTY_RE =
+  /^(?:Changes not staged for commit|Changes to be committed|Untracked files):/m;
+const CHECKOUT_SWITCH_RE =
+  /(?:Switched to (?:a new )?branch|Already on|Reset branch)\s+'([^']+)'/;
+const COMMIT_OUTPUT_RE =
+  /^\[(detached HEAD|[^\s\]]+)\s+(?:\(root-commit\)\s+)?([0-9a-f]{7,40})\]/m;
+const LOG_ONELINE_HEAD_RE = /^([0-9a-f]{7,40})\s+\(HEAD -> ([^,)]+)/m;
+
+const COMMIT_INVALIDATING_SUBCMDS = new Set([
+  'pull',
+  'rebase',
+  'merge',
+  'reset',
+  'cherry-pick',
+]);
+
+const GIT_GLOBAL_VALUE_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--exec-path',
+]);
+
+function compareChronological(a: RunEvent, b: RunEvent): number {
+  if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+  const aComp = a.completedAt ?? Number.MAX_SAFE_INTEGER;
+  const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
+  if (aComp !== bComp) return aComp - bComp;
+  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
+  return a.callRef.localeCompare(b.callRef);
+}
+
+function tokenizeSimple(segment: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: "'" | '"' | null = null;
+  let inTok = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === '\\' && i + 1 < segment.length) cur += segment[++i]!;
+      else cur += ch;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (inTok) {
+        tokens.push(cur);
+        cur = '';
+        inTok = false;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inTok = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < segment.length) {
+      cur += segment[++i]!;
+      inTok = true;
+      continue;
+    }
+    cur += ch;
+    inTok = true;
+  }
+  if (inTok) tokens.push(cur);
+  return tokens;
+}
+
+function normalizeDirPath(dir: string): string {
+  const trimmed = dir.trim();
+  if (trimmed.length > 1) {
+    return trimmed.replace(/[/\\]+$/, '');
+  }
+  return trimmed;
+}
+
+function parseStatusShortBranchHeader(
+  line: string
+): { branch?: string; clearBranch?: boolean } | null {
+  if (!STATUS_SB_HEADER_PREFIX_RE.test(line)) {
+    return null;
+  }
+  let rest = line.replace(STATUS_SB_HEADER_PREFIX_RE, '').trim();
+  if (!rest) {
+    return null;
+  }
+  rest = rest.replace(STATUS_SB_NO_COMMITS_PREFIX_RE, '').trim();
+  if (!rest) {
+    return null;
+  }
+  if (rest === 'HEAD' || rest.startsWith('HEAD ')) {
+    return { clearBranch: true };
+  }
+  const token = rest.split(/\s+/)[0] ?? '';
+  const localBranch = (token.split('...')[0] ?? '').trim();
+  if (!localBranch || localBranch === 'HEAD') {
+    return { clearBranch: true };
+  }
+  return { branch: localBranch };
+}
+
+function isShortStatusWithBranch(args: string[]): boolean {
+  let hasShortOrPorcelainV1 = false;
+  let hasBranch = false;
+
+  for (const arg of args) {
+    if (arg === '--short') {
+      hasShortOrPorcelainV1 = true;
+    } else if (arg === '--branch') {
+      hasBranch = true;
+    } else if (arg === '--porcelain' || arg === '--porcelain=v1' || arg === '--porcelain=1') {
+      hasShortOrPorcelainV1 = true;
+    } else if (arg.startsWith('-') && !arg.startsWith('--') && arg.length > 1) {
+      const flags = arg.slice(1);
+      if (!flags.startsWith('u') && flags.includes('s')) {
+        hasShortOrPorcelainV1 = true;
+      }
+      if (!flags.startsWith('u') && flags.includes('b')) {
+        hasBranch = true;
+      }
+    }
+  }
+
+  return hasShortOrPorcelainV1 && hasBranch;
+}
+
+/**
+ * Extracts a trailing simple `git <subcmd> ...` invocation (including `cd ... && git ...`).
+ * Ignores piped, redirected, or cross-repository (`-C`, `--git-dir`, `--work-tree`) commands.
+ */
+function parseGitInvocation(cmd: string, eventCwd: string): ParsedGitInvocation | null {
+  if (/[|><`\n\r]/.test(cmd)) {
+    return null;
+  }
+  const parts = cmd.split(/&&|;/);
+  const lastPart = (parts[parts.length - 1] ?? '').trim();
+  if (!lastPart) {
+    return null;
+  }
+  const tokens = tokenizeSimple(lastPart);
+  let i = 0;
+  while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!)) {
+    i++;
+  }
+  const exec = (tokens[i] ?? '').split(/[/\\]/).pop()?.toLowerCase() ?? '';
+  if (exec !== 'git') {
+    return null;
+  }
+  i++;
+  const normalizedEventCwd = normalizeDirPath(eventCwd);
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (
+      tok === '--git-dir' ||
+      tok === '--work-tree' ||
+      tok.startsWith('--git-dir=') ||
+      tok.startsWith('--work-tree=')
+    ) {
+      return null;
+    }
+    if (tok === '-C' || (tok.startsWith('-C') && tok.length > 2)) {
+      const targetDir = tok === '-C' ? tokens[i + 1] : tok.slice(2);
+      if (!targetDir) {
+        return null;
+      }
+      const normalizedTarget = normalizeDirPath(targetDir);
+      if (
+        normalizedTarget !== '.' &&
+        (!normalizedEventCwd || normalizedTarget !== normalizedEventCwd)
+      ) {
+        return null;
+      }
+      i += tok === '-C' ? 2 : 1;
+      continue;
+    }
+    if (GIT_GLOBAL_VALUE_FLAGS.has(tok)) {
+      i += 2;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      i++;
+      continue;
+    }
+    return {
+      subcmd: tok.toLowerCase(),
+      args: tokens.slice(i + 1),
+    };
+  }
+  return null;
+}
+
+function parseGitCommandOutput(
+  inv: ParsedGitInvocation,
+  output: string
+): {
+  branch?: string | null;
+  commit?: string | null;
+  dirty?: boolean;
+  clearBranch?: boolean;
+  clearCommit?: boolean;
+  overrideMeta?: boolean;
+} | null {
+  const normalized = output.replace(/\r\n/g, '\n');
+  const trimmed = normalized.trim();
+  const { subcmd, args } = inv;
+
+  if (subcmd === 'status') {
+    if (isShortStatusWithBranch(args)) {
+      const lines = normalized.split('\n');
+      let branch: string | undefined;
+      let clearBranch = false;
+      let dirty = false;
+      let sawBranchHeader = false;
+      for (const rawLine of lines) {
+        const line = rawLine.trimEnd();
+        if (!line) continue;
+        if (line.startsWith('## ')) {
+          sawBranchHeader = true;
+          const headerInfo = parseStatusShortBranchHeader(line);
+          if (headerInfo?.branch) {
+            branch = headerInfo.branch;
+            clearBranch = false;
+          } else if (headerInfo?.clearBranch) {
+            branch = undefined;
+            clearBranch = true;
+          }
+        } else {
+          dirty = true;
+        }
+      }
+      if (!sawBranchHeader && !dirty) {
+        return null;
+      }
+      return clearBranch
+        ? { clearBranch: true, dirty, overrideMeta: true }
+        : { branch, dirty };
+    }
+
+    let branch: string | undefined;
+    let commit: string | undefined;
+    let dirty: boolean | undefined;
+    let clearBranch = false;
+    let overrideMeta = false;
+
+    const branchMatch = normalized.match(STATUS_LONG_BRANCH_RE);
+    if (branchMatch && branchMatch[1]) {
+      branch = branchMatch[1].trim();
+    } else {
+      const detachedMatch = normalized.match(STATUS_LONG_DETACHED_RE);
+      if (detachedMatch && detachedMatch[1]) {
+        commit = detachedMatch[1];
+        clearBranch = true;
+        overrideMeta = true;
+      }
+    }
+
+    if (STATUS_LONG_CLEAN_RE.test(normalized)) {
+      dirty = false;
+    } else if (STATUS_LONG_DIRTY_RE.test(normalized)) {
+      dirty = true;
+    }
+
+    if (branch !== undefined || commit !== undefined || dirty !== undefined || clearBranch) {
+      return {
+        branch,
+        commit,
+        dirty,
+        ...(clearBranch ? { clearBranch: true } : {}),
+        ...(overrideMeta ? { overrideMeta: true } : {}),
+      };
+    }
+    return null;
+  }
+
+  if (subcmd === 'branch' && args.includes('--show-current')) {
+    if (trimmed && !/\s/.test(trimmed) && trimmed !== 'HEAD') {
+      return { branch: trimmed };
+    }
+    return null;
+  }
+
+  if (subcmd === 'rev-parse') {
+    if (!trimmed || /\s/.test(trimmed)) {
+      return null;
+    }
+    if (args.includes('--abbrev-ref') && args.includes('HEAD')) {
+      return trimmed !== 'HEAD' ? { branch: trimmed } : null;
+    }
+    if (args.includes('HEAD') && COMMIT_HEX_RE.test(trimmed)) {
+      return { commit: trimmed };
+    }
+    return null;
+  }
+
+  if (subcmd === 'checkout' || subcmd === 'switch') {
+    const m = normalized.match(CHECKOUT_SWITCH_RE);
+    if (m && m[1]) {
+      return { branch: m[1], clearCommit: true, overrideMeta: true };
+    }
+    return null;
+  }
+
+  if (subcmd === 'commit') {
+    if (args.includes('--dry-run')) {
+      return null;
+    }
+    const m = normalized.match(COMMIT_OUTPUT_RE);
+    if (m && m[1] && m[2]) {
+      if (m[1] === 'detached HEAD') {
+        return { commit: m[2], clearBranch: true, overrideMeta: true };
+      }
+      return { branch: m[1], commit: m[2], overrideMeta: true };
+    }
+    return { clearCommit: true, overrideMeta: true };
+  }
+
+  if (subcmd === 'log') {
+    const m = normalized.match(LOG_ONELINE_HEAD_RE);
+    if (m && m[1] && m[2]) {
+      return { commit: m[1], branch: m[2].trim() };
+    }
+    return null;
+  }
+
+  if (COMMIT_INVALIDATING_SUBCMDS.has(subcmd)) {
+    return { clearCommit: true, overrideMeta: true };
+  }
+
+  return null;
+}
+
+/**
+ * Tracks branch, commit, and dirty-tree state chronologically per (sessionId, cwd)
+ * using structured adapter metadata and conservative git command output parsing.
+ */
+export function applyGitStateTracking(events: RunEvent[]): void {
+  if (events.length === 0) {
+    return;
+  }
+
+  const order = events.map((_, idx) => idx);
+  order.sort((ia, ib) => compareChronological(events[ia]!, events[ib]!));
+
+  const stateByScope = new Map<string, TrackedGitState>();
+
+  for (const idx of order) {
+    const e = events[idx]!;
+    const scopeKey = JSON.stringify([e.sessionId || `file:${e.fileSlot}`, e.cwd || '']);
+    let state = stateByScope.get(scopeKey);
+    if (!state) {
+      state = {
+        branch: null,
+        commit: null,
+        dirty: null,
+        source: null,
+        lastStructuredBranch: null,
+        lastStructuredCommit: null,
+        gitCmdOverride: false,
+      };
+      stateByScope.set(scopeKey, state);
+    }
+
+    const eventBranch =
+      typeof e.gitBranch === 'string' && e.gitBranch.trim() ? e.gitBranch.trim() : null;
+    const eventCommit =
+      typeof e.gitCommit === 'string' && e.gitCommit.trim() ? e.gitCommit.trim() : null;
+
+    const isStaleSessionMeta =
+      e.gitSource === 'session_meta' &&
+      state.gitCmdOverride &&
+      (eventBranch !== null || eventCommit !== null) &&
+      eventBranch === state.lastStructuredBranch &&
+      eventCommit === state.lastStructuredCommit;
+
+    if ((eventBranch || eventCommit) && !isStaleSessionMeta) {
+      if (eventBranch) {
+        if (state.branch !== null && state.branch !== eventBranch && !eventCommit) {
+          state.commit = null;
+        }
+        state.branch = eventBranch;
+        state.lastStructuredBranch = eventBranch;
+      }
+      if (eventCommit) {
+        state.commit = eventCommit;
+        state.lastStructuredCommit = eventCommit;
+      } else if (e.gitSource === 'session_meta') {
+        state.lastStructuredCommit = null;
+      }
+      if (e.gitSource) {
+        state.source = e.gitSource;
+      }
+      state.gitCmdOverride = false;
+    }
+
+    // Fill missing branch/commit from tracked state
+    if (isStaleSessionMeta) {
+      e.gitBranch = state.branch;
+      e.gitCommit = state.commit;
+      e.gitSource = state.source ?? 'git_command';
+    } else {
+      if (!eventBranch && state.branch !== null) {
+        e.gitBranch = state.branch;
+        if (!e.gitSource) {
+          e.gitSource = state.source ?? 'git_command';
+        }
+      }
+      if (!eventCommit && state.commit !== null) {
+        e.gitCommit = state.commit;
+        if (!e.gitSource) {
+          e.gitSource = state.source ?? 'git_command';
+        }
+      }
+    }
+
+    // Parse successful git command output to update state (and current event)
+    if (e.status === 'ok') {
+      const inv = parseGitInvocation(e.cmd, e.cwd);
+      if (inv) {
+        const parsed = parseGitCommandOutput(inv, e.output);
+        if (parsed) {
+          if (parsed.clearBranch) {
+            state.branch = null;
+            e.gitBranch = null;
+            state.source = 'git_command';
+            e.gitSource = 'git_command';
+            state.gitCmdOverride = true;
+          }
+          if (parsed.branch !== undefined && parsed.branch !== null) {
+            const branchChanged = state.branch !== null && state.branch !== parsed.branch;
+            if (branchChanged && !parsed.commit) {
+              state.commit = null;
+              e.gitCommit = null;
+            }
+            if (branchChanged) {
+              state.gitCmdOverride = true;
+            }
+            state.branch = parsed.branch;
+            e.gitBranch = parsed.branch;
+            if (!e.gitSource || parsed.overrideMeta || branchChanged) {
+              e.gitSource = 'git_command';
+            }
+            state.source = 'git_command';
+          }
+          if (parsed.clearCommit) {
+            state.commit = null;
+            e.gitCommit = null;
+            if (!e.gitSource || parsed.overrideMeta) {
+              e.gitSource = 'git_command';
+            }
+            state.source = 'git_command';
+          }
+          if (parsed.commit !== undefined && parsed.commit !== null) {
+            if (state.commit !== null && state.commit !== parsed.commit) {
+              state.gitCmdOverride = true;
+            }
+            state.commit = parsed.commit;
+            e.gitCommit = parsed.commit;
+            if (!e.gitSource || parsed.overrideMeta) {
+              e.gitSource = 'git_command';
+            }
+            state.source = 'git_command';
+          }
+          if (parsed.dirty !== undefined) {
+            state.dirty = parsed.dirty;
+            e.gitDirty = parsed.dirty;
+          }
+          if (parsed.overrideMeta) {
+            state.gitCmdOverride = true;
+          }
+        }
+      }
+    }
+  }
+}

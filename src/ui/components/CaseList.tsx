@@ -1,0 +1,284 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { CommandGroup } from '../../core/types';
+import type { Dictionary, Locale } from '../../i18n/index';
+import {
+  CASE_FILTER_ORDER,
+  type CaseFilterId,
+  formatRuns,
+  formatSessions,
+  getCaseSafeTitle,
+} from '../utils';
+import { ShieldLockIcon, StatusIcon, UploadIcon, WarningIcon } from './Icons';
+import { Mark } from './Marks';
+
+const filterIcons = {
+  allRepeats: 'repeat',
+  crossSession: 'layers',
+  unresolved: 'issue',
+  passedLatest: 'ok',
+  allCommands: 'terminal',
+} as const;
+
+interface CaseListProps {
+  onOpenImport: () => void;
+  onLoadDemo: () => void;
+  onClear: () => void;
+  multipleProjects: boolean;
+  hasData: boolean;
+  groups: readonly CommandGroup[];
+  filteredGroups: readonly CommandGroup[];
+  counts: Record<CaseFilterId, number>;
+  activeFilter: CaseFilterId;
+  selectedKey: string | null;
+  isDemo: boolean;
+  customLabels: Record<string, string>;
+  locale: Locale;
+  dict: Dictionary;
+  onSelectFilter: (filter: CaseFilterId) => void;
+  onSelectCase: (key: string) => void;
+}
+
+const PAGE_SIZE = 80;
+
+export function CaseList({
+  onOpenImport,
+  onLoadDemo,
+  onClear,
+  hasData,
+  multipleProjects,
+  groups,
+  filteredGroups,
+  counts,
+  activeFilter,
+  selectedKey,
+  isDemo,
+  customLabels,
+  locale,
+  dict,
+  onSelectFilter,
+  onSelectCase,
+}: CaseListProps) {
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [activeFilter, groups]);
+
+  const visibleGroups = filteredGroups.slice(0, visibleLimit);
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT')
+    ) {
+      return;
+    }
+
+    if (filteredGroups.length === 0) return;
+
+    const currentIdx = selectedKey
+      ? filteredGroups.findIndex((g) => g.key === selectedKey)
+      : -1;
+
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
+      e.preventDefault();
+      nextIdx = currentIdx < filteredGroups.length - 1 ? currentIdx + 1 : 0;
+    } else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
+      e.preventDefault();
+      nextIdx = currentIdx > 0 ? currentIdx - 1 : filteredGroups.length - 1;
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      nextIdx = filteredGroups.length - 1;
+    }
+
+    if (nextIdx !== null) {
+      const targetGroup = filteredGroups[nextIdx];
+      if (!targetGroup) return;
+      if (nextIdx >= visibleLimit) {
+        setVisibleLimit(nextIdx + PAGE_SIZE);
+      }
+      onSelectCase(targetGroup.key);
+      requestAnimationFrame(() => {
+        itemRefs.current.get(targetGroup.key)?.focus();
+      });
+    }
+  };
+
+  return (
+    <aside className="case-list-pane" aria-label={dict.caseList.ariaLabel}>
+      <div className="side-label">{dict.caseList.filtersTitle}</div>
+      <div
+        className="filter-bar"
+        role="group"
+        aria-label={dict.caseList.filtersAriaLabel}
+      >
+        {CASE_FILTER_ORDER.map((filterId) => {
+          const isActive = activeFilter === filterId;
+          return (
+            <button
+              key={filterId}
+              type="button"
+              aria-pressed={isActive}
+              className={`filter-pill${isActive ? ' is-active' : ''}`}
+              onClick={() => onSelectFilter(filterId)}
+            >
+              <Mark name={filterIcons[filterId]} />
+              <span>{dict.filters[filterId]}</span>
+              <span className="pill-count">{counts[filterId]}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="side-label commands-label">
+        {dict.caseList.commandsTitle}
+        <span
+          className="key-hint"
+          title={dict.caseList.keyboardHintTitle}
+        >
+          <kbd>↑</kbd>
+          <kbd>↓</kbd>
+        </span>
+      </div>
+      <div
+        className="case-list-scroll"
+        role="listbox"
+        aria-label={dict.caseList.listboxAriaLabel}
+        onKeyDown={handleKeyDown}
+      >
+        {filteredGroups.length === 0 ? (
+          <div className="case-list-empty">
+            <p className="muted-text">
+              {groups.length > 0
+                ? dict.caseList.emptyFiltered
+                : dict.caseList.emptyNoData}
+            </p>
+            {groups.length > 0 && activeFilter !== 'allCommands' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onSelectFilter('allCommands')}
+              >
+                {dict.actions.showAllCommands} ({counts.allCommands})
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            {visibleGroups.map((group) => {
+              const isSelected = group.key === selectedKey;
+              const isCrossBranch =
+                group.classification === 'cross_branch_unconfirmed';
+              const safeTitle = getCaseSafeTitle(
+                group,
+                customLabels[group.key] ?? '',
+                isDemo,
+                dict
+              );
+
+              return (
+                <button
+                  key={group.key}
+                  ref={(el) => {
+                    if (el) itemRefs.current.set(group.key, el);
+                    else itemRefs.current.delete(group.key);
+                  }}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`case-item${isSelected ? ' is-selected' : ''}`}
+                  onClick={() => onSelectCase(group.key)}
+                >
+                  <span
+                    className={`case-dot ${isCrossBranch ? 'unknown' : group.last.status}`}
+                    aria-label={
+                      isCrossBranch
+                        ? dict.classifications.cross_branch_unconfirmed
+                        : dict.statuses[group.last.status]
+                    }
+                  >
+                    {isCrossBranch ? (
+                      <WarningIcon size={16} />
+                    ) : (
+                      <StatusIcon status={group.last.status} size={16} />
+                    )}
+                  </span>
+                  <span className="case-text">
+                    <strong
+                      className={`case-item-title${isDemo ? ' is-mono' : ''}`}
+                      title={safeTitle}
+                    >
+                      {safeTitle}
+                    </strong>
+                    <span className="case-item-meta">
+                      {formatRuns(group.runs.length, dict, locale)} ·{' '}
+                      {formatSessions(group.sessionCount, dict, locale)}
+                      {multipleProjects && ` · #${group.projectId}`}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+
+            {visibleLimit < filteredGroups.length && (
+              <div className="case-list-more">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+                >
+                  {dict.actions.showMore} ({filteredGroups.length - visibleLimit})
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      <div className="side-bottom">
+        <button type="button" className="drop-target" onClick={onOpenImport}>
+          <UploadIcon size={20} />
+          <span>
+            <b>{dict.caseList.dropTargetTitle}</b>
+            <small>{dict.caseList.dropTargetFormats}</small>
+          </span>
+        </button>
+        <div className="side-controls">
+          <span title={dict.caseList.localTitle}>
+            <ShieldLockIcon size={16} />
+            {dict.caseList.localShort}
+          </span>
+          {!isDemo && (
+            <button
+              type="button"
+              className="tool"
+              onClick={onLoadDemo}
+              title={dict.caseList.demoButtonTitle}
+            >
+              {dict.actions.demo}
+            </button>
+          )}
+          <button
+            type="button"
+            className="tool clear-btn"
+            disabled={!hasData}
+            onClick={onClear}
+            aria-label={dict.actions.clear}
+            title={dict.actions.clear}
+          >
+            <Mark name="bin" size={16} />
+            {dict.actions.clear}
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

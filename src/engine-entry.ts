@@ -1,0 +1,132 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { parseBatch, parseLogContent } from './adapters/index';
+import { analyze, stripRawOutputsForUi } from './core/analyze';
+import type { AgentName, RunEvent, RunStatus, StatusReason } from './core/types';
+import { isVerificationCommand } from './core/verifyCmd';
+import {
+  buildCaseFactBundle,
+  buildCaseHandoff,
+  buildReportFactBundle,
+  buildReportHandoff,
+  copyTextExplicitly,
+  createDraftStore,
+  detectSecrets,
+  generateHandoffText,
+  getDefaultSelection,
+} from './handoff/index';
+
+export {
+  analyze,
+  buildCaseFactBundle,
+  buildCaseHandoff,
+  buildReportFactBundle,
+  buildReportHandoff,
+  copyTextExplicitly,
+  createDraftStore,
+  detectSecrets,
+  generateHandoffText,
+  getDefaultSelection,
+  isVerificationCommand,
+  parseBatch,
+  parseLogContent,
+  stripRawOutputsForUi,
+};
+
+export type CompatEvent = RunEvent & {
+  sid: string;
+  dir: string;
+  ref: string;
+  uid: string;
+  slot: number;
+};
+
+function toCompatEvent(e: RunEvent): CompatEvent {
+  return {
+    agent: e.agent,
+    sid: e.sessionId,
+    uid: e.callId,
+    dir: e.cwd,
+    cmd: e.cmd,
+    startedAt: e.startedAt,
+    completedAt: e.completedAt,
+    t: e.t,
+    status: e.status,
+    statusReason: e.statusReason,
+    ok: e.ok,
+    output: e.output,
+    outputTruncated: e.outputTruncated,
+    model: e.model,
+    slot: e.fileSlot,
+    fileName: e.fileName,
+    ref: e.callRef,
+    resultRef: e.resultRef,
+    gitBranch: e.gitBranch ?? null,
+    gitCommit: e.gitCommit ?? null,
+    gitDirty: e.gitDirty ?? null,
+    gitSource: e.gitSource ?? null,
+    parallelOverlap: e.parallelOverlap,
+  } as CompatEvent;
+}
+
+function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number }): RunEvent {
+  const ok = raw.ok ?? null;
+  const status: RunStatus =
+    raw.status ?? (ok === true ? 'ok' : ok === false ? 'error' : 'unknown');
+  const statusReason: StatusReason =
+    raw.statusReason ??
+    (ok === true ? 'exit_zero' : ok === false ? 'exit_nonzero' : 'missing_status');
+  const startedAt = raw.startedAt ?? raw.t;
+  return {
+    agent: (raw.agent ?? 'Codex') as AgentName,
+    sessionId: raw.sessionId ?? raw.sid ?? 'compat/session',
+    callId: raw.callId ?? raw.uid ?? '',
+    cwd: raw.cwd ?? raw.dir ?? '',
+    cmd: raw.cmd,
+    startedAt,
+    completedAt: raw.completedAt ?? null,
+    t: startedAt,
+    status,
+    statusReason,
+    ok,
+    output: raw.output ?? '',
+    outputTruncated: raw.outputTruncated ?? false,
+    model: raw.model ?? null,
+    fileSlot: raw.fileSlot ?? raw.slot ?? 1,
+    fileName: raw.fileName ?? '',
+    callRef: raw.callRef ?? raw.ref ?? '',
+    resultRef: raw.resultRef ?? null,
+    gitBranch: raw.gitBranch ?? null,
+    gitCommit: raw.gitCommit ?? null,
+    gitDirty: raw.gitDirty ?? null,
+    gitSource: raw.gitSource ?? null,
+    parallelOverlap: raw.parallelOverlap,
+  };
+}
+
+/** Compatibility wrapper for the original Tests.cjs parse(raw, slot) contract. */
+export function parse(raw: string, slot = 1) {
+  const res = parseLogContent(raw, slot);
+  return {
+    events: res.events.map(toCompatEvent),
+    bad: res.bad,
+    skip: res.skip,
+    format: res.format,
+    diagnostic: res.diagnostic,
+    fileHash: res.fileHash,
+  };
+}
+
+/** Compatibility wrapper for the original Tests.cjs analyze(events, join) contract. */
+export function analyzeCompat(
+  events: Array<Partial<CompatEvent> & { cmd: string; t: number }>,
+  join = false
+) {
+  const normalized = events.map(fromCompatEvent);
+  const report = analyze(normalized, join);
+  return {
+    values: report.groups,
+    dup: report.duplicateCount,
+    projects: report.projects.length,
+    report,
+  };
+}

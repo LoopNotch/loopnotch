@@ -1,0 +1,1369 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import type { AnalysisReport, CheckFreshness, CommandGroup, RunStatus } from '../core/types';
+import type { Locale } from '../i18n/index';
+import { buildCaseFactBundle, buildReportFactBundle } from './facts';
+import type {
+  HandoffFactBundle,
+  HandoffPresetId,
+  HandoffSelectionState,
+  SafeCaseFact,
+  SafeCheckRow,
+} from './types';
+
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(n) % 100;
+  const mod10 = abs % 10;
+  if (abs >= 11 && abs <= 19) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
+function capitalizeFirst(text: string): string {
+  if (!text) return text;
+  return text[0]!.toUpperCase() + text.slice(1);
+}
+
+function withTrailingPeriod(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return /[.!?…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function pluralTimes(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} ${n === 1 ? 'time' : 'times'}`;
+  }
+  return `${n} ${pluralRu(n, 'раз', 'раза', 'раз')}`;
+}
+
+function pluralTimesAdverbRu(n: number): string {
+  if (n === 2) return 'дважды';
+  if (n === 3) return 'трижды';
+  return pluralTimes(n, 'ru');
+}
+
+function pluralRuns(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} ${n === 1 ? 'run' : 'runs'}`;
+  }
+  return `${n} ${pluralRu(n, 'запуск', 'запуска', 'запусков')}`;
+}
+
+function pluralSessionsLocative(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} ${n === 1 ? 'session' : 'sessions'}`;
+  }
+  return `${n} ${pluralRu(n, 'сессии', 'сессиях', 'сессиях')}`;
+}
+
+function formatSessionScopeEn(n: number): string {
+  return n === 1 ? 'in 1 session' : `across ${n} sessions`;
+}
+
+function pluralFailedRuns(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} failed ${n === 1 ? 'run' : 'runs'}`;
+  }
+  return `${n} ${pluralRu(n, 'неудачный запуск', 'неудачных запуска', 'неудачных запусков')}`;
+}
+
+function pluralFailedRunsGenitiveRu(n: number): string {
+  return `${n} ${pluralRu(n, 'неудачного запуска', 'неудачных запусков', 'неудачных запусков')}`;
+}
+
+function pluralErrors(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} ${n === 1 ? 'error' : 'errors'}`;
+  }
+  return `${n} ${pluralRu(n, 'ошибка', 'ошибки', 'ошибок')}`;
+}
+
+function pluralSeparateGroupsRu(n: number): string {
+  return `${n} ${pluralRu(n, 'отдельная группа', 'отдельные группы', 'отдельных групп')}`;
+}
+
+function recordedPrefixFemRu(n: number): string {
+  return pluralRu(n, 'Зафиксирована', 'Зафиксированы', 'Зафиксировано');
+}
+
+function recordedPrefixMascRu(n: number): string {
+  return pluralRu(n, 'Зафиксирован', 'Зафиксировано', 'Зафиксировано');
+}
+
+function formatLabelAccusativeRu(
+  item: Pick<SafeCaseFact, 'customLabel' | 'groupNumber'>
+): string {
+  if (item.customLabel) {
+    return `проверку «${item.customLabel}» (команда ${item.groupNumber})`;
+  }
+  return `команду ${item.groupNumber}`;
+}
+
+function formatLabelGenitiveRu(
+  item: Pick<SafeCaseFact, 'customLabel' | 'groupNumber'>
+): string {
+  if (item.customLabel) {
+    return `проверки «${item.customLabel}» (команда ${item.groupNumber})`;
+  }
+  return `команды ${item.groupNumber}`;
+}
+
+function hasUnknownRecoveryBranch(
+  c: Pick<SafeCaseFact, 'recoveryBranchComparison' | 'recoveryBranchMissingSide'>
+): boolean {
+  return (
+    c.recoveryBranchComparison === 'unknown' &&
+    (c.recoveryBranchMissingSide === 'pass' || c.recoveryBranchMissingSide === 'error')
+  );
+}
+
+function hasUnknownRegressionBranch(
+  c: Pick<SafeCaseFact, 'regressionBranchComparison' | 'regressionBranchMissingSide'>
+): boolean {
+  return (
+    c.regressionBranchComparison === 'unknown' &&
+    (c.regressionBranchMissingSide === 'pass' || c.regressionBranchMissingSide === 'error')
+  );
+}
+
+function statusLabel(status: RunStatus, locale: Locale): string {
+  if (locale === 'en') {
+    switch (status) {
+      case 'ok':
+        return 'passed';
+      case 'error':
+        return 'error';
+      case 'canceled':
+        return 'canceled';
+      case 'unknown':
+        return 'unconfirmed result';
+    }
+  }
+  switch (status) {
+    case 'ok':
+      return 'успех';
+    case 'error':
+      return 'ошибка';
+    case 'canceled':
+      return 'отменено';
+    case 'unknown':
+      return 'результат не подтверждён';
+  }
+}
+
+function freshnessLabel(freshness: CheckFreshness, locale: Locale): string {
+  if (locale === 'en') {
+    switch (freshness) {
+      case 'needs_attention':
+        return 'needs attention';
+      case 'different_branch':
+        return 'different branch';
+      case 'different_commit':
+        return 'different commit';
+      case 'same_branch_commit_unknown':
+        return 'same branch, commit unknown';
+      case 'matches_known_version':
+        return 'matches known code version';
+      case 'version_unknown':
+        return 'code version unknown';
+    }
+  }
+  switch (freshness) {
+    case 'needs_attention':
+      return 'требует внимания';
+    case 'different_branch':
+      return 'другая ветка';
+    case 'different_commit':
+      return 'другой коммит';
+    case 'same_branch_commit_unknown':
+      return 'та же ветка, коммит неизвестен';
+    case 'matches_known_version':
+      return 'совпадает известная версия кода';
+    case 'version_unknown':
+      return 'версия кода неизвестна';
+  }
+}
+
+function formatAmbiguousFreshnessLabel(
+  freshness: CheckFreshness,
+  hasAmbiguity: boolean,
+  locale: Locale
+): string {
+  if (hasAmbiguity && freshness === 'matches_known_version') {
+    return locale === 'en'
+      ? 'latest run: matches known code version'
+      : 'последний запуск: совпадает известная версия кода';
+  }
+  if (hasAmbiguity && freshness === 'same_branch_commit_unknown') {
+    return locale === 'en'
+      ? 'latest run: latest known branch, commit unknown'
+      : 'последний запуск: последняя известная ветка, коммит неизвестен';
+  }
+  return freshnessLabel(freshness, locale);
+}
+
+function formatClusterList(c: SafeCaseFact, locale: Locale): string {
+  return c.errorClusters
+    .map((cl) =>
+      locale === 'en'
+        ? `group #${cl.id} (${pluralRuns(cl.count, 'en')})`
+        : `группа №${cl.id} (${pluralTimes(cl.count, 'ru')})`
+    )
+    .join(', ');
+}
+
+function branchConfirmationSuffix(
+  item: Pick<
+    SafeCheckRow,
+    'successOnDifferentBranch' | 'recoveryBranchComparison' | 'recoveryBranchMissingSide'
+  >,
+  locale: Locale
+): string {
+  if (item.successOnDifferentBranch) {
+    return locale === 'en'
+      ? 'fix not confirmed on the failing branch'
+      : 'исправление для ветки с ошибкой не подтверждено';
+  }
+  if (item.recoveryBranchComparison === 'unknown') {
+    if (item.recoveryBranchMissingSide === 'pass') {
+      return locale === 'en'
+        ? 'passing run branch unknown; branch match/difference unconfirmed'
+        : 'ветку успешного запуска установить нельзя; совпадение или различие веток не подтверждено';
+    }
+    if (item.recoveryBranchMissingSide === 'error') {
+      return locale === 'en'
+        ? 'failing run branch unknown; branch match/difference unconfirmed'
+        : 'ветку запуска с ошибкой установить нельзя; совпадение или различие веток не подтверждено';
+    }
+  }
+  return '';
+}
+
+function describeFreshnessSentence(
+  freshness: CheckFreshness,
+  locale: Locale,
+  hasBranchAmbiguity = false
+): string {
+  if (locale === 'en') {
+    if (hasBranchAmbiguity && freshness === 'matches_known_version') {
+      return 'Latest run freshness: matches known code version in the logs, though uncommitted local changes cannot be ruled out.';
+    }
+    switch (freshness) {
+      case 'needs_attention':
+        return 'Check relevance: needs attention because the latest run did not pass.';
+      case 'different_branch':
+        return 'Check relevance: passed on a different branch than the latest known project state (uncommitted changes also cannot be ruled out).';
+      case 'different_commit':
+        return 'Check relevance: passed on an older commit on this branch (uncommitted changes also cannot be ruled out).';
+      case 'same_branch_commit_unknown':
+        return 'Check relevance: same branch as the latest known state, but commit is unknown and uncommitted changes cannot be ruled out.';
+      case 'matches_known_version':
+        return 'Check relevance: matches the latest known branch and commit, though uncommitted local changes cannot be ruled out.';
+      case 'version_unknown':
+        return 'Check relevance: code version is unknown; uncommitted local changes cannot be ruled out.';
+    }
+  }
+  if (hasBranchAmbiguity && freshness === 'matches_known_version') {
+    return 'Актуальность последнего запуска: в журналах совпадает известная версия кода, однако незафиксированные локальные изменения исключить нельзя.';
+  }
+  switch (freshness) {
+    case 'needs_attention':
+      return 'Актуальность проверки: требует внимания, так как последний запуск не подтверждён успехом.';
+    case 'different_branch':
+      return 'Актуальность проверки: выполнена на другой ветке относительно последнего известного состояния проекта (незафиксированные изменения тоже исключить нельзя).';
+    case 'different_commit':
+      return 'Актуальность проверки: выполнена на другом коммите той же ветки (незафиксированные изменения тоже исключить нельзя).';
+    case 'same_branch_commit_unknown':
+      return 'Актуальность проверки: ветка совпадает с последней известной, но коммит неизвестен, а незафиксированные изменения исключить нельзя.';
+    case 'matches_known_version':
+      return 'Актуальность проверки: совпадает известная версия кода, однако незафиксированные локальные изменения исключить нельзя.';
+    case 'version_unknown':
+      return 'Актуальность проверки: версия кода для проверки неизвестна; незафиксированные изменения в рабочей директории исключить нельзя.';
+  }
+}
+
+function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
+  if (locale === 'en') {
+    switch (c.lastStatus) {
+      case 'ok':
+        if (c.successOnDifferentBranch) {
+          return `The subsequent passing run in ${c.lastAgent} happened on a different branch.`;
+        }
+        if (hasUnknownRecoveryBranch(c)) {
+          return c.recoveryBranchMissingSide === 'pass'
+            ? `The latest run in ${c.lastAgent} passed, but the branch of the passing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference with the failing run can be confirmed.`
+            : `The latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference can be confirmed.`;
+        }
+        if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
+          return `The latest run in ${c.lastAgent} passed on the same branch.`;
+        }
+        return `The latest run in ${c.lastAgent} passed.`;
+      case 'error':
+        return `The latest run in ${c.lastAgent} failed.`;
+      case 'canceled':
+        return `The latest run in ${c.lastAgent} was canceled.`;
+      case 'unknown':
+        return `The latest run in ${c.lastAgent} has an unconfirmed result.`;
+    }
+  }
+  switch (c.lastStatus) {
+    case 'ok':
+      if (c.successOnDifferentBranch) {
+        return `Последующий успешный запуск в ${c.lastAgent} выполнен на другой ветке.`;
+      }
+      if (hasUnknownRecoveryBranch(c)) {
+        return c.recoveryBranchMissingSide === 'pass'
+          ? `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток с запуском, где произошла ошибка.`
+          : `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку предыдущего запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток.`;
+      }
+      if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
+        return `Последний запуск в ${c.lastAgent} прошёл успешно на той же ветке.`;
+      }
+      return `Последний запуск в ${c.lastAgent} прошёл успешно.`;
+    case 'error':
+      return `Последний запуск в ${c.lastAgent} завершился ошибкой.`;
+    case 'canceled':
+      return `Последний запуск в ${c.lastAgent} был отменён.`;
+    case 'unknown':
+      return `Последний запуск в ${c.lastAgent} имеет неподтверждённый результат.`;
+  }
+}
+
+function describeCaseErrors(c: SafeCaseFact, locale: Locale): string {
+  const parts: string[] = [];
+
+  if (c.errorClusters.length >= 2) {
+    if (locale === 'en') {
+      parts.push(
+        `Recorded ${c.clusterCount} separate matching error groups: ${formatClusterList(c, 'en')}.`
+      );
+    } else {
+      parts.push(
+        `${recordedPrefixFemRu(c.clusterCount)} ${pluralSeparateGroupsRu(c.clusterCount)} совпавших ошибок: ${formatClusterList(c, 'ru')}.`
+      );
+    }
+  } else if (c.matchedErrorCount >= 2) {
+    if (c.failCount > c.matchedErrorCount) {
+      parts.push(
+        locale === 'en'
+          ? `Out of ${c.failCount} failed runs, ${c.matchedErrorCount} ended with the same error output.`
+          : `Из ${pluralFailedRunsGenitiveRu(c.failCount)} ${c.matchedErrorCount} завершились с одинаковым выводом ошибки.`
+      );
+    } else {
+      parts.push(
+        locale === 'en'
+          ? `Recorded ${pluralFailedRuns(c.matchedErrorCount, 'en')} with the same error output.`
+          : `${recordedPrefixMascRu(c.matchedErrorCount)} ${pluralFailedRuns(c.matchedErrorCount, 'ru')} с одинаковым выводом ошибки.`
+      );
+    }
+  } else if (c.failCount > 0) {
+    if (c.classification === 'different_errors') {
+      parts.push(
+        locale === 'en'
+          ? `Recorded ${pluralFailedRuns(c.failCount, 'en')} with differing error outputs.`
+          : `${recordedPrefixMascRu(c.failCount)} ${pluralFailedRuns(c.failCount, 'ru')} с различающимся выводом ошибки.`
+      );
+    } else {
+      parts.push(
+        locale === 'en'
+          ? `Recorded ${pluralErrors(c.failCount, 'en')} without confirmed output matching.`
+          : `${recordedPrefixFemRu(c.failCount)} ${pluralErrors(c.failCount, 'ru')} без подтверждённого совпадения текста.`
+      );
+    }
+  }
+
+  if (c.successBetweenFailures) {
+    parts.push(
+      locale === 'en'
+        ? 'A passing run occurred between failures.'
+        : 'Между неудачными запусками был успешный прогон.'
+    );
+  }
+  if (c.regressedAfterSuccess) {
+    if (hasUnknownRegressionBranch(c)) {
+      parts.push(
+        locale === 'en'
+          ? 'An earlier passing run was recorded, though missing branch metadata prevents confirming whether it ran on the same branch as the latest failure.'
+          : 'Ранее был зафиксирован успешный запуск, но из-за отсутствия данных о ветке нельзя подтвердить, относился ли он к той же ветке, что и последняя ошибка.'
+      );
+    } else {
+      parts.push(
+        locale === 'en'
+          ? 'After an earlier passing run, this command failed again.'
+          : 'После предыдущего успешного запуска команда снова завершилась ошибкой.'
+      );
+    }
+  } else if (c.passedOnDifferentBranch) {
+    parts.push(
+      locale === 'en'
+        ? 'An earlier passing run happened on a different branch.'
+        : 'Предыдущий успешный запуск был выполнен на другой ветке.'
+    );
+  }
+  if (c.hasParallelRuns) {
+    parts.push(
+      locale === 'en'
+        ? 'Some runs overlapped in time (parallel execution).'
+        : 'Часть запусков выполнялась параллельно с пересечением по времени.'
+    );
+  }
+  if (c.hasTruncatedError || c.hasEmptyError || c.hasTooLargeError) {
+    parts.push(
+      locale === 'en'
+        ? 'Some error outputs were empty, truncated, or oversized in the logs.'
+        : 'Часть выводов ошибок пуста, усечена или слишком велика в журнале.'
+    );
+  }
+  return parts.join(' ');
+}
+
+function buildCaseRecommendation(c: SafeCaseFact, locale: Locale): string {
+  if (c.successOnDifferentBranch || hasUnknownRecoveryBranch(c)) {
+    return locale === 'en'
+      ? `Before re-running, confirm the target branch and current code version, then re-run only ${c.safeLabel} if needed.`
+      : `Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только ${formatLabelAccusativeRu(c)}.`;
+  }
+  if (c.lastStatus === 'error') {
+    return locale === 'en'
+      ? 'Before re-running, check the root cause and file changes between attempts instead of repeating the same failing step unchanged.'
+      : 'Перед повторным запуском проверь причину ошибки и изменения в связанных файлах между попытками, чтобы не повторять без изменений уже падавший шаг.';
+  }
+  if (c.lastStatus === 'unknown' || c.lastStatus === 'canceled') {
+    return locale === 'en'
+      ? 'Before the next step, verify the actual outcome of the unfinished or canceled run and check the state of related files.'
+      : 'Перед следующим шагом уточни фактический результат незавершённого или отменённого запуска и проверь состояние связанных файлов.';
+  }
+  if (c.freshness === 'different_branch' || c.freshness === 'different_commit') {
+    return locale === 'en'
+      ? `Check the current working tree and re-run ${c.safeLabel} on the active code version.`
+      : `Проверь текущее состояние файлов и при необходимости повтори ${formatLabelAccusativeRu(c)} на актуальной версии кода.`;
+  }
+  return locale === 'en'
+    ? 'Before relying on this pass, verify whether related files changed afterwards and whether the check covers the target scenario.'
+    : 'Перед опорой на этот результат проверь, менялись ли связанные файлы после последней проверки и покрывает ли она нужный сценарий.';
+}
+
+function describeCrossBranchLatestVersionNote(
+  freshness: CheckFreshness | null,
+  locale: Locale
+): string {
+  if (locale === 'en') {
+    switch (freshness) {
+      case 'matches_known_version':
+        return 'In the logs, the latest run matches the latest known code version.';
+      case 'same_branch_commit_unknown':
+        return 'In the logs, the latest run branch matches the latest known project branch, though its commit is unknown.';
+      case 'different_commit':
+        return 'In the logs, the latest run was recorded on a different commit of that branch.';
+      case 'different_branch':
+        return 'In the logs, a different project branch was recorded after that passing run.';
+      default:
+        return '';
+    }
+  }
+  switch (freshness) {
+    case 'matches_known_version':
+      return 'В журналах версия последнего запуска совпадает с последней известной версией кода.';
+    case 'same_branch_commit_unknown':
+      return 'В журналах ветка последнего запуска совпадает с последней известной веткой проекта, но коммит не зафиксирован.';
+    case 'different_commit':
+      return 'В журналах последний запуск относится к другому коммиту на той ветке.';
+    case 'different_branch':
+      return 'В журналах после этого запуска уже зафиксирована другая ветка проекта.';
+    default:
+      return '';
+  }
+}
+
+function renderSingleCrossBranchBrief(c: SafeCaseFact, locale: Locale): string[] {
+  const leadSubject = capitalizeFirst(c.safeLabel);
+  let leadSentence: string;
+  if (locale === 'en') {
+    if (c.errorClusters.length >= 2) {
+      leadSentence = `${leadSubject} failed repeatedly (${c.clusterCount} separate matching error groups: ${formatClusterList(c, 'en')}).`;
+    } else if (c.matchedErrorCount >= 2 && c.failCount === c.matchedErrorCount) {
+      leadSentence = `${leadSubject} failed with the same error ${pluralTimes(c.matchedErrorCount, 'en')}.`;
+    } else if (c.matchedErrorCount >= 2) {
+      leadSentence = `${leadSubject} failed ${pluralTimes(c.failCount, 'en')} (${c.matchedErrorCount} with matching output).`;
+    } else if (c.failCount === 1) {
+      leadSentence = `${leadSubject} failed once.`;
+    } else {
+      leadSentence = `${leadSubject} failed with different errors (${pluralTimes(c.failCount, 'en')}).`;
+    }
+
+    const extraNotes: string[] = [];
+    if (c.hasParallelRuns) {
+      extraNotes.push('Some runs overlapped in time (parallel execution).');
+    }
+    if (c.hasTruncatedError || c.hasEmptyError || c.hasTooLargeError) {
+      extraNotes.push('Some error outputs were empty, truncated, or oversized in the logs.');
+    }
+
+    const versionNote = describeCrossBranchLatestVersionNote(c.freshness, 'en');
+    const firstParts = [
+      leadSentence,
+      `The subsequent passing run in ${c.lastAgent} happened on a different branch.`,
+      versionNote,
+      'The fix is not confirmed for the branch where the error occurred.',
+      ...extraNotes,
+    ].filter(Boolean);
+
+    const secondPara = `Before re-running, confirm the target branch and current code version, then re-run only ${c.safeLabel} if needed. Uncommitted local changes also cannot be ruled out.`;
+    return [firstParts.join(' '), secondPara];
+  }
+
+  if (c.errorClusters.length >= 2) {
+    leadSentence = `${leadSubject} завершилась повторяющимися ошибками (${pluralSeparateGroupsRu(c.clusterCount)}: ${formatClusterList(c, 'ru')}).`;
+  } else if (c.matchedErrorCount >= 2 && c.failCount === c.matchedErrorCount) {
+    leadSentence = `${leadSubject} завершилась одинаковой ошибкой ${pluralTimesAdverbRu(c.matchedErrorCount)}.`;
+  } else if (c.matchedErrorCount >= 2) {
+    leadSentence = `${leadSubject} завершилась ошибкой ${pluralTimes(c.failCount, 'ru')} (из них ${c.matchedErrorCount} с одинаковым выводом).`;
+  } else if (c.failCount === 1) {
+    leadSentence = `${leadSubject} завершилась ошибкой.`;
+  } else {
+    leadSentence = `${leadSubject} завершилась различающимися ошибками (${pluralTimes(c.failCount, 'ru')}).`;
+  }
+
+  const extraNotes: string[] = [];
+  if (c.hasParallelRuns) {
+    extraNotes.push('Часть запусков выполнялась параллельно с пересечением по времени.');
+  }
+  if (c.hasTruncatedError || c.hasEmptyError || c.hasTooLargeError) {
+    extraNotes.push('Часть выводов ошибок пуста, усечена или слишком велика в журнале.');
+  }
+
+  const versionNote = describeCrossBranchLatestVersionNote(c.freshness, 'ru');
+  const firstParts = [
+    leadSentence,
+    `Последующий успешный запуск в ${c.lastAgent} выполнен на другой ветке.`,
+    versionNote,
+    'Для ветки, на которой произошла ошибка, исправление не подтверждено.',
+    ...extraNotes,
+  ].filter(Boolean);
+
+  const secondPara = `Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только ${formatLabelAccusativeRu(c)}. Незафиксированные локальные изменения также исключить нельзя.`;
+  return [firstParts.join(' '), secondPara];
+}
+
+function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
+  const paragraphs: string[] = [];
+
+  if (bundle.taskGoal) {
+    paragraphs.push(
+      locale === 'en'
+        ? `Task goal (user note): ${withTrailingPeriod(bundle.taskGoal)}`
+        : `Цель задачи (пояснение пользователя): ${withTrailingPeriod(bundle.taskGoal)}`
+    );
+  }
+
+  if (bundle.cases.length === 0) {
+    paragraphs.push(
+      locale === 'en'
+        ? 'No commands selected for the summary. Available log data cannot confirm the state of the task or current code version.'
+        : 'Команды для сводки не выбраны. По доступным данным нельзя подтвердить состояние задачи или текущей версии кода.'
+    );
+    return paragraphs.join('\n\n');
+  }
+
+  if (bundle.cases.length === 1) {
+    const c = bundle.cases[0]!;
+    if (c.successOnDifferentBranch) {
+      paragraphs.push(...renderSingleCrossBranchBrief(c, locale));
+      return paragraphs.join('\n\n');
+    }
+
+    const sentences = [
+      locale === 'en'
+        ? `In the selected logs, ${c.safeLabel} ran ${pluralTimes(c.totalRuns, 'en')} ${formatSessionScopeEn(c.sessionCount)}.`
+        : `В выбранных журналах ${c.safeLabel} запускалась ${pluralTimes(c.totalRuns, 'ru')} в ${pluralSessionsLocative(c.sessionCount, 'ru')}.`,
+    ];
+    const errText = describeCaseErrors(c, locale);
+    if (errText) sentences.push(errText);
+    sentences.push(lastRunSentence(c, locale));
+    if (c.freshness && c.freshness !== 'needs_attention') {
+      sentences.push(
+        describeFreshnessSentence(c.freshness, locale, hasUnknownRecoveryBranch(c))
+      );
+    }
+    if (bundle.verifiedChecks.length > 0 && c.lastStatus !== 'ok') {
+      const vc = bundle.verifiedChecks[0]!;
+      sentences.push(
+        locale === 'en'
+          ? `Latest passing project check — ${vc.safeLabel} (${vc.agent}).`
+          : `Последняя успешная проверка проекта — ${vc.safeLabel} (${vc.agent}).`
+      );
+    }
+    sentences.push(
+      locale === 'en'
+        ? 'These logs alone cannot confirm the state of the entire task or current working tree.'
+        : 'По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева.'
+    );
+    sentences.push(buildCaseRecommendation(c, locale));
+    paragraphs.push(sentences.join(' '));
+    return paragraphs.join('\n\n');
+  }
+
+  for (const c of bundle.cases) {
+    const sentences = [
+      locale === 'en'
+        ? `${capitalizeFirst(c.safeLabel)}: ${pluralTimes(c.totalRuns, 'en')} ${formatSessionScopeEn(c.sessionCount)}.`
+        : `${capitalizeFirst(c.safeLabel)}: ${pluralTimes(c.totalRuns, 'ru')} в ${pluralSessionsLocative(c.sessionCount, 'ru')}.`,
+    ];
+    const errText = describeCaseErrors(c, locale);
+    if (errText) sentences.push(errText);
+    sentences.push(lastRunSentence(c, locale));
+    if (c.successOnDifferentBranch) {
+      sentences.push(
+        locale === 'en'
+          ? 'The fix is not confirmed for the branch where the error occurred.'
+          : 'Для ветки, на которой произошла ошибка, исправление не подтверждено.'
+      );
+    }
+    paragraphs.push(sentences.join(' '));
+  }
+
+  if (bundle.checks.length > 0) {
+    const checksText = bundle.checks
+      .map((chk) => {
+        const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+        const confirmNote = branchConfirmationSuffix(chk, locale);
+        const fLabel = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
+        const parts = [statusLabel(chk.lastStatus, locale), fLabel];
+        if (confirmNote) parts.push(confirmNote);
+        return `${chk.safeLabel} (${parts.join(', ')})`;
+      })
+      .join('; ');
+    paragraphs.push(
+      locale === 'en'
+        ? `Checks relevance: ${checksText}. Even when branch or commit matches, uncommitted local changes cannot be ruled out.`
+        : `Актуальность проверок: ${checksText}. Даже при совпадении ветки или коммита незафиксированные изменения в рабочей директории исключить нельзя.`
+    );
+  } else if (bundle.verifiedChecks.length > 0) {
+    const checksText = bundle.verifiedChecks
+      .map((vc) => `${vc.safeLabel} (${vc.agent})`)
+      .join(', ');
+    paragraphs.push(
+      locale === 'en'
+        ? `Latest passing checks: ${checksText}.`
+        : `Последние успешные проверки: ${checksText}.`
+    );
+  }
+
+  if (bundle.multipleProjectsMixed) {
+    paragraphs.push(
+      locale === 'en'
+        ? 'Commands from multiple projects were manually combined in this summary; compare them with caution.'
+        : 'В сводку вручную объединены команды из разных проектов; сопоставляй их с осторожностью.'
+    );
+  }
+
+  const targetedBranchAmbiguous = bundle.cases.filter(
+    (c) => c.successOnDifferentBranch || hasUnknownRecoveryBranch(c)
+  );
+  if (targetedBranchAmbiguous.length > 0) {
+    const labels = targetedBranchAmbiguous
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    paragraphs.push(
+      locale === 'en'
+        ? `These logs cannot confirm the state of the entire task or current working tree. Before re-running, confirm the target branch and current code version, then re-run only ${labels} if needed.`
+        : `По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева. Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только ${labels}.`
+    );
+  } else {
+    paragraphs.push(
+      locale === 'en'
+        ? 'These logs cannot confirm the state of the entire task or current working tree. Before re-running, inspect changes in related files and avoid repeating previously failing steps unchanged.'
+        : 'По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева. Перед повторным запуском проверь изменения в связанных файлах и не повторяй без изменений шаги, которые уже завершались ошибкой.'
+    );
+  }
+
+  return paragraphs.join('\n\n');
+}
+
+function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
+  const sections: string[] = [];
+
+  if (bundle.taskGoal) {
+    sections.push(
+      locale === 'en'
+        ? `Task goal (user note): ${bundle.taskGoal}`
+        : `Цель задачи (пояснение пользователя): ${bundle.taskGoal}`
+    );
+  }
+
+  const factLines: string[] = [];
+  for (const c of bundle.cases) {
+    const agentsText = c.agents.join(', ');
+    const details =
+      locale === 'en'
+        ? [
+            `runs: ${c.totalRuns}`,
+            `sessions: ${c.sessionCount}`,
+            `tools: ${agentsText}`,
+            `latest status: ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})`,
+          ]
+        : [
+            `запусков: ${c.totalRuns}`,
+            `сессий: ${c.sessionCount}`,
+            `инструменты: ${agentsText}`,
+            `последний статус: ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})`,
+          ];
+
+    if (c.errorClusters.length >= 2) {
+      details.push(
+        locale === 'en'
+          ? `separate matching error groups: ${formatClusterList(c, 'en')}`
+          : `отдельные группы ошибок: ${formatClusterList(c, 'ru')}`
+      );
+    } else if (c.matchedErrorCount >= 2) {
+      details.push(
+        locale === 'en'
+          ? `matching errors: ${c.matchedErrorCount}`
+          : `совпавших ошибок: ${c.matchedErrorCount}`
+      );
+    }
+
+    if (c.successOnDifferentBranch) {
+      details.push(
+        locale === 'en'
+          ? 'passing run happened on a different branch; fix not confirmed for failing branch'
+          : 'успех на другой ветке; исправление для ветки с ошибкой не подтверждено'
+      );
+    } else if (hasUnknownRecoveryBranch(c)) {
+      details.push(
+        c.recoveryBranchMissingSide === 'pass'
+          ? locale === 'en'
+            ? 'passing run branch unknown; branch match/difference with failing run unconfirmed'
+            : 'ветку успешного запуска установить нельзя; совпадение или различие с веткой ошибки не подтверждено'
+          : locale === 'en'
+            ? 'failing run branch unknown; branch match/difference with passing run unconfirmed'
+            : 'ветку запуска с ошибкой установить нельзя; совпадение или различие веток не подтверждено'
+      );
+    }
+    if (c.freshness) {
+      const hasAmbiguity = c.successOnDifferentBranch || hasUnknownRecoveryBranch(c);
+      const formattedFreshness = formatAmbiguousFreshnessLabel(
+        c.freshness,
+        hasAmbiguity,
+        locale
+      );
+      if (
+        hasAmbiguity &&
+        (c.freshness === 'matches_known_version' ||
+          c.freshness === 'same_branch_commit_unknown')
+      ) {
+        details.push(
+          locale === 'en'
+            ? `relevance (${formattedFreshness})`
+            : `актуальность (${formattedFreshness})`
+        );
+      } else {
+        details.push(
+          locale === 'en'
+            ? `relevance: ${formattedFreshness}`
+            : `актуальность: ${formattedFreshness}`
+        );
+      }
+    }
+    factLines.push(`- ${c.safeLabel}: ${details.join('; ')}.`);
+  }
+
+  for (const vc of bundle.verifiedChecks) {
+    factLines.push(
+      locale === 'en'
+        ? `- Latest passing check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+        : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+    );
+  }
+  for (const chk of bundle.checks) {
+    const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+    const fText = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
+    const confirmNote = branchConfirmationSuffix(chk, locale);
+    const suffix = confirmNote ? `; ${confirmNote}` : '';
+    factLines.push(
+      locale === 'en'
+        ? `- Check relevance (${chk.safeLabel}, ${chk.lastAgent}): ${statusLabel(chk.lastStatus, 'en')} — ${fText}${suffix}.`
+        : `- Актуальность проверки (${chk.safeLabel}, ${chk.lastAgent}): ${statusLabel(chk.lastStatus, 'ru')} — ${fText}${suffix}.`
+    );
+  }
+  if (factLines.length === 0) {
+    factLines.push(
+      locale === 'en' ? '- No commands selected for the summary.' : '- Команды для сводки не выбраны.'
+    );
+  }
+  sections.push(
+    locale === 'en'
+      ? `Observed log facts:\n${factLines.join('\n')}`
+      : `Факты по выбранным журналам:\n${factLines.join('\n')}`
+  );
+
+  const riskLines: string[] = [];
+  for (const c of bundle.cases) {
+    if (c.successOnDifferentBranch) {
+      riskLines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: passing run happened on a different branch; the fix is not confirmed for the branch where the error occurred.`
+          : `- ${c.safeLabel}: последующий успешный запуск выполнен на другой ветке; для ветки, на которой произошла ошибка, исправление не подтверждено.`
+      );
+    } else if (hasUnknownRecoveryBranch(c)) {
+      riskLines.push(
+        c.recoveryBranchMissingSide === 'pass'
+          ? locale === 'en'
+            ? `- ${c.safeLabel}: latest run passed, but its branch could not be determined — neither branch match nor difference with the failing run can be confirmed.`
+            : `- ${c.safeLabel}: последний запуск прошёл успешно, но ветку успешного запуска установить нельзя — ни совпадение, ни различие с веткой ошибки не подтверждено.`
+          : locale === 'en'
+            ? `- ${c.safeLabel}: latest run passed, but the branch of the earlier failing run could not be determined — neither branch match nor difference can be confirmed.`
+            : `- ${c.safeLabel}: последний запуск прошёл успешно, но ветку предыдущего запуска с ошибкой установить нельзя — ни совпадение, ни различие веток не подтверждено.`
+      );
+    }
+    if (c.errorClusters.length >= 2 && c.lastStatus === 'error') {
+      riskLines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: ${c.clusterCount} separate matching error groups (${formatClusterList(c, 'en')}).`
+          : `- ${c.safeLabel}: ${pluralSeparateGroupsRu(c.clusterCount)} совпавших ошибок (${formatClusterList(c, 'ru')}).`
+      );
+    } else if (c.matchedErrorCount >= 2 && c.lastStatus === 'error') {
+      riskLines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: repeated error with matching output (${pluralTimes(c.matchedErrorCount, 'en')}).`
+          : `- ${c.safeLabel}: повторяющаяся ошибка с одинаковым выводом (${pluralTimes(c.matchedErrorCount, 'ru')}).`
+      );
+    } else if (c.regressedAfterSuccess) {
+      riskLines.push(
+        hasUnknownRegressionBranch(c)
+          ? locale === 'en'
+            ? `- ${c.safeLabel}: latest run failed after an earlier pass, though missing branch metadata prevents confirming whether both ran on the same branch.`
+            : `- ${c.safeLabel}: последний запуск завершился ошибкой после более раннего успеха, но из-за отсутствия данных о ветке нельзя подтвердить, относились ли они к одной ветке.`
+          : locale === 'en'
+            ? `- ${c.safeLabel}: error returned after an earlier passing run.`
+            : `- ${c.safeLabel}: ошибка вернулась после успешного запуска.`
+      );
+    } else if (c.lastStatus === 'error') {
+      riskLines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: latest run failed.`
+          : `- ${c.safeLabel}: последний запуск завершился ошибкой.`
+      );
+    }
+    if (
+      c.unknownCount > 0 ||
+      c.canceledCount > 0 ||
+      c.hasEmptyError ||
+      c.hasTruncatedError ||
+      c.hasTooLargeError
+    ) {
+      riskLines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: has unconfirmed statuses or empty/truncated/oversized output.`
+          : `- ${c.safeLabel}: есть неподтверждённые статусы или пустой/усечённый/слишком большой вывод.`
+      );
+    }
+  }
+  if (bundle.multipleProjectsMixed) {
+    riskLines.push(
+      locale === 'en'
+        ? '- Records from multiple projects were manually combined.'
+        : '- Вручную объединены записи из разных проектов.'
+    );
+  }
+  if (riskLines.length === 0) {
+    riskLines.push(
+      locale === 'en'
+        ? '- No unresolved errors recorded in the selected commands, though a local pass does not confirm overall task completion.'
+        : '- Нерешённых ошибок в выбранных командах не зафиксировано, но локальный успех не подтверждает готовность всей задачи.'
+    );
+  }
+  sections.push(
+    locale === 'en' ? `Risks & issues:\n${riskLines.join('\n')}` : `Риски и проблемы:\n${riskLines.join('\n')}`
+  );
+
+  const checkLines: string[] = [];
+  const branchAmbiguousCases = bundle.cases.filter(
+    (c) => c.successOnDifferentBranch || hasUnknownRecoveryBranch(c)
+  );
+  const hasErrors = bundle.cases.some((c) => c.lastStatus === 'error' || c.failCount > 0);
+  const hasIncompleteRunData = bundle.hasIncompleteData || bundle.hasTruncatedData;
+  const hasMissingBranches = bundle.cases.some(
+    (c) => hasUnknownRecoveryBranch(c) || hasUnknownRegressionBranch(c)
+  );
+  const hasPassed =
+    bundle.verifiedChecks.length > 0 || bundle.cases.some((c) => c.lastStatus === 'ok');
+
+  if (branchAmbiguousCases.length > 0) {
+    const labels = branchAmbiguousCases
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    checkLines.push(
+      locale === 'en'
+        ? `- Confirm the target branch and current code version, then re-run only ${labels} if needed.`
+        : `- Уточнить целевую ветку и актуальную версию кода, затем при необходимости повторить только ${labels}.`
+    );
+  }
+  if (hasErrors) {
+    checkLines.push(
+      locale === 'en'
+        ? '- Inspect the cause of recorded errors and file/environment differences before re-running.'
+        : '- Проверить причину зафиксированных ошибок и отличия в файлах/окружении перед повторным запуском.'
+    );
+  }
+  if (hasIncompleteRunData) {
+    checkLines.push(
+      locale === 'en'
+        ? '- Verify the actual outcome of unfinished, canceled, or truncated runs in the full local logs.'
+        : '- Уточнить фактический исход незавершённых, отменённых или усечённых запусков по полным локальным логам.'
+    );
+  }
+  if (hasMissingBranches) {
+    checkLines.push(
+      locale === 'en'
+        ? '- Verify missing Git branch metadata for the recorded runs in the source logs.'
+        : '- Уточнить отсутствующие данные о ветках Git для зафиксированных запусков в исходных журналах.'
+    );
+  }
+  if (hasPassed) {
+    checkLines.push(
+      locale === 'en'
+        ? '- Confirm no related files changed and no uncommitted edits were made after the latest passing check.'
+        : '- Убедиться, что после последней успешной проверки связанные файлы не менялись и проверка покрывает нужный сценарий.'
+    );
+  }
+  if (checkLines.length === 0) {
+    checkLines.push(
+      locale === 'en'
+        ? '- Select at least one relevant command from the report to verify facts.'
+        : '- Выбрать хотя бы одну релевантную команду из отчёта для проверки фактов.'
+    );
+  }
+  sections.push(
+    locale === 'en'
+      ? `Recommended checks:\n${checkLines.join('\n')}`
+      : `Рекомендуемые проверки:\n${checkLines.join('\n')}`
+  );
+
+  sections.push(
+    locale === 'en'
+      ? 'Data limitations:\n- This summary is built strictly from shell command records in the selected logs and cannot see code edits, non-shell tool calls, or uncommitted changes in the working tree (even when branch or commit matches).'
+      : 'Ограничения данных:\n- Сводка построена только по записям команд оболочки из выбранных журналов и не видит правок кода, не-shell инструментов и текущего состояния рабочей директории (даже совпадение ветки и коммита не исключает незафиксированных локальных изменений).'
+  );
+
+  return sections.join('\n\n');
+}
+
+function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): string {
+  const sections: string[] = [];
+
+  // 1. Task goal (only if set by user)
+  if (bundle.taskGoal) {
+    sections.push(
+      locale === 'en'
+        ? `## Task goal (user note)\n${bundle.taskGoal}`
+        : `## Цель задачи (пояснение пользователя)\n${bundle.taskGoal}`
+    );
+  }
+
+  // 2. Confirmed run results
+  if (bundle.cases.length > 0) {
+    const lines = bundle.cases.map((c) => {
+      const counts: string[] =
+        locale === 'en'
+          ? [`runs: ${c.totalRuns}`, `sessions: ${c.sessionCount}`]
+          : [`запусков: ${c.totalRuns}`, `сессий: ${c.sessionCount}`];
+      if (c.passCount > 0) counts.push(locale === 'en' ? `passed: ${c.passCount}` : `успешно: ${c.passCount}`);
+      if (c.failCount > 0) counts.push(locale === 'en' ? `errors: ${c.failCount}` : `ошибок: ${c.failCount}`);
+      if (c.unknownCount > 0)
+        counts.push(locale === 'en' ? `unknown: ${c.unknownCount}` : `без статуса: ${c.unknownCount}`);
+      if (c.canceledCount > 0)
+        counts.push(locale === 'en' ? `canceled: ${c.canceledCount}` : `отменено: ${c.canceledCount}`);
+      const hasAmbiguity = c.successOnDifferentBranch || hasUnknownRecoveryBranch(c);
+      const formattedFreshness = c.freshness
+        ? formatAmbiguousFreshnessLabel(c.freshness, hasAmbiguity, locale)
+        : '';
+      const freshnessSuffix = c.freshness
+        ? locale === 'en'
+          ? `; relevance — ${formattedFreshness}`
+          : `; актуальность — ${formattedFreshness}`
+        : '';
+      const confirmNote = branchConfirmationSuffix(c, locale);
+      const confirmSuffix = confirmNote ? `; ${confirmNote}` : '';
+      return locale === 'en'
+        ? `- ${c.safeLabel}: ${counts.join(', ')}; latest result — ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`
+        : `- ${c.safeLabel}: ${counts.join(', ')}; последний результат — ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`;
+    });
+    sections.push(
+      locale === 'en'
+        ? `## Confirmed results from previous runs\n${lines.join('\n')}`
+        : `## Подтверждённые результаты предыдущих запусков\n${lines.join('\n')}`
+    );
+  }
+
+  // 3. Repeated errors (only if matched errors exist)
+  const matchedCases = bundle.cases.filter((c) => c.matchedErrorCount >= 2);
+  if (matchedCases.length > 0) {
+    const lines = matchedCases.map((c) => {
+      if (c.errorClusters.length >= 2) {
+        return locale === 'en'
+          ? `- ${c.safeLabel}: ${c.clusterCount} separate matching error groups — ${formatClusterList(c, 'en')} (total errors: ${c.failCount}).`
+          : `- ${c.safeLabel}: ${pluralSeparateGroupsRu(c.clusterCount)} совпавших ошибок — ${formatClusterList(c, 'ru')} (всего ошибок: ${c.failCount}).`;
+      }
+      return locale === 'en'
+        ? `- ${c.safeLabel}: ${pluralFailedRuns(c.matchedErrorCount, 'en')} with identical non-empty error output (total errors: ${c.failCount}).`
+        : `- ${c.safeLabel}: ${pluralFailedRuns(c.matchedErrorCount, 'ru')} с одинаковым непустым выводом ошибки (всего ошибок: ${c.failCount}).`;
+    });
+    sections.push(
+      locale === 'en'
+        ? `## Repeated errors detected\n${lines.join('\n')}`
+        : `## Обнаруженные повторяющиеся ошибки\n${lines.join('\n')}`
+    );
+  }
+
+  // 4. Recent passing checks & check relevance
+  const passedCases = bundle.cases.filter((c) => c.passCount > 0 || c.lastStatus === 'ok');
+  const passingCheckRows = bundle.checks.filter((chk) => chk.lastStatus === 'ok');
+  if (bundle.verifiedChecks.length > 0 || passedCases.length > 0 || passingCheckRows.length > 0) {
+    const lines: string[] = [];
+    for (const vc of bundle.verifiedChecks) {
+      lines.push(
+        locale === 'en'
+          ? `- Latest passing check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+          : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+      );
+    }
+    for (const c of passedCases) {
+      lines.push(
+        locale === 'en'
+          ? `- ${c.safeLabel}: passing runs — ${c.passCount}, latest status — ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent}).`
+          : `- ${c.safeLabel}: успешных запусков — ${c.passCount}, последний статус — ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent}).`
+      );
+    }
+    for (const chk of passingCheckRows) {
+      const caveat =
+        locale === 'en'
+          ? 'uncommitted changes cannot be ruled out'
+          : 'незафиксированные изменения исключить нельзя';
+      const confirmNote = branchConfirmationSuffix(chk, locale);
+      const branchNote = confirmNote
+        ? chk.successOnDifferentBranch
+          ? locale === 'en'
+            ? `; passed on a different branch; ${confirmNote}`
+            : `; успех на другой ветке; ${confirmNote}`
+          : `; ${confirmNote}`
+        : '';
+      const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+      const fText = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
+      lines.push(
+        locale === 'en'
+          ? `- Check relevance (${chk.safeLabel}, ${chk.lastAgent}): ${fText}${branchNote} (${caveat}).`
+          : `- Актуальность ${formatLabelGenitiveRu(chk)} (${chk.lastAgent}): ${fText}${branchNote} (${caveat}).`
+      );
+    }
+    sections.push(
+      locale === 'en'
+        ? `## Recent passing checks\n${lines.join('\n')}`
+        : `## Последние успешные проверки\n${lines.join('\n')}`
+    );
+  }
+
+  // 5. Active issues (unresolved errors, regressions, cross-branch unconfirmed, or missing branch)
+  const problematicCases = bundle.cases.filter(
+    (c) =>
+      c.lastStatus === 'error' ||
+      c.regressedAfterSuccess ||
+      c.successOnDifferentBranch ||
+      hasUnknownRecoveryBranch(c)
+  );
+  if (problematicCases.length > 0) {
+    const lines = problematicCases.map((c) => {
+      const errDetail =
+        c.errorClusters.length >= 2
+          ? locale === 'en'
+            ? `${c.clusterCount} separate matching error groups`
+            : `${pluralSeparateGroupsRu(c.clusterCount)} совпавших ошибок`
+          : c.matchedErrorCount >= 2
+            ? locale === 'en'
+              ? `matching errors: ${c.matchedErrorCount}`
+              : `совпавших ошибок: ${c.matchedErrorCount}`
+            : locale === 'en'
+              ? `errors: ${c.failCount}`
+              : `ошибок: ${c.failCount}`;
+
+      if (c.successOnDifferentBranch) {
+        return locale === 'en'
+          ? `- ${c.safeLabel}: ${errDetail}; subsequent passing run in ${c.lastAgent} happened on a different branch, so the fix is not confirmed for the branch where the error occurred.`
+          : `- ${c.safeLabel}: ${errDetail}; последующий успешный запуск в ${c.lastAgent} выполнен на другой ветке, поэтому для ветки, на которой произошла ошибка, исправление не подтверждено.`;
+      }
+      if (hasUnknownRecoveryBranch(c)) {
+        return c.recoveryBranchMissingSide === 'pass'
+          ? locale === 'en'
+            ? `- ${c.safeLabel}: ${errDetail}; latest run in ${c.lastAgent} passed, but its branch could not be determined (missing branch metadata), so neither branch match nor difference with the failing run can be confirmed.`
+            : `- ${c.safeLabel}: ${errDetail}; последний запуск в ${c.lastAgent} прошёл успешно, но ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому ни совпадение, ни различие с веткой ошибки не подтверждено.`
+          : locale === 'en'
+            ? `- ${c.safeLabel}: ${errDetail}; latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata), so neither branch match nor difference can be confirmed.`
+            : `- ${c.safeLabel}: ${errDetail}; последний запуск в ${c.lastAgent} прошёл успешно, но ветку запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому ни совпадение, ни различие веток не подтверждено.`;
+      }
+      const flags: string[] = [];
+      if (c.regressedAfterSuccess) {
+        flags.push(
+          hasUnknownRegressionBranch(c)
+            ? locale === 'en'
+              ? 'failed after an earlier pass (branch match/difference unconfirmed due to missing branch data)'
+              : 'ошибка после более раннего успеха (совпадение веток не подтверждено из-за отсутствия данных)'
+            : locale === 'en'
+              ? 'error returned after a passing run'
+              : 'ошибка вернулась после успешного запуска'
+        );
+      } else if (c.passedOnDifferentBranch) {
+        flags.push(
+          locale === 'en'
+            ? 'earlier passing run was on a different branch'
+            : 'предыдущий успех был на другой ветке'
+        );
+      }
+      if (c.errorClusters.length >= 2) {
+        flags.push(
+          locale === 'en'
+            ? `${c.clusterCount} separate error groups`
+            : `${pluralSeparateGroupsRu(c.clusterCount)}`
+        );
+      } else if (c.matchedErrorCount >= 2) {
+        flags.push(
+          locale === 'en'
+            ? `matching errors: ${c.matchedErrorCount}`
+            : `совпавших ошибок: ${c.matchedErrorCount}`
+        );
+      } else if (c.classification === 'different_errors') {
+        flags.push(locale === 'en' ? 'error outputs differ' : 'тексты ошибок различаются');
+      }
+      if (c.successBetweenFailures) {
+        flags.push(
+          locale === 'en'
+            ? 'a passing run occurred between failures'
+            : 'между сбоями был успешный запуск'
+        );
+      }
+      const suffix = flags.length > 0 ? ` (${flags.join('; ')})` : '';
+      return locale === 'en'
+        ? `- ${c.safeLabel}: latest run in ${c.lastAgent} failed${suffix}.`
+        : `- ${c.safeLabel}: последний запуск в ${c.lastAgent} завершился ошибкой${suffix}.`;
+    });
+    sections.push(
+      locale === 'en'
+        ? `## Active issues\n${lines.join('\n')}`
+        : `## Актуальные проблемы\n${lines.join('\n')}`
+    );
+  }
+
+  // 6. Unconfirmed results
+  const unconfirmedLines: string[] = [];
+  for (const c of bundle.cases) {
+    const reasons: string[] = [];
+    if (c.unknownCount > 0)
+      reasons.push(locale === 'en' ? `unknown status: ${c.unknownCount}` : `неизвестный статус: ${c.unknownCount}`);
+    if (c.canceledCount > 0)
+      reasons.push(locale === 'en' ? `canceled: ${c.canceledCount}` : `отменено: ${c.canceledCount}`);
+    if (c.hasEmptyError) reasons.push(locale === 'en' ? 'empty error output' : 'пустой вывод ошибки');
+    if (c.hasTruncatedError) reasons.push(locale === 'en' ? 'truncated error output' : 'усечённый вывод ошибки');
+    if (c.hasTooLargeError)
+      reasons.push(
+        locale === 'en'
+          ? 'oversized error output excluded from matching'
+          : 'слишком большой вывод ошибки (исключён из сравнения)'
+      );
+    if (hasUnknownRecoveryBranch(c)) {
+      reasons.push(
+        c.recoveryBranchMissingSide === 'pass'
+          ? locale === 'en'
+            ? 'branch of passing run missing'
+            : 'не указана ветка успешного запуска'
+          : locale === 'en'
+            ? 'branch of earlier failing run missing'
+            : 'не указана ветка предыдущего запуска с ошибкой'
+      );
+    } else if (hasUnknownRegressionBranch(c)) {
+      reasons.push(
+        locale === 'en'
+          ? 'branch metadata missing for regression comparison'
+          : 'недостаточно данных о ветке для сопоставления с прошлым успехом'
+      );
+    }
+    if (reasons.length > 0) {
+      unconfirmedLines.push(`- ${c.safeLabel}: ${reasons.join(', ')}.`);
+    }
+  }
+  if (unconfirmedLines.length === 0 && (bundle.hasIncompleteData || bundle.hasTruncatedData)) {
+    unconfirmedLines.push(
+      locale === 'en'
+        ? '- Some error data in the selected set is incomplete or truncated.'
+        : '- Часть данных об ошибках в выбранном наборе неполна или усечена.'
+    );
+  }
+  if (unconfirmedLines.length > 0) {
+    sections.push(
+      locale === 'en'
+        ? `## Unconfirmed results\n${unconfirmedLines.join('\n')}`
+        : `## Результаты, которые не удалось подтвердить\n${unconfirmedLines.join('\n')}`
+    );
+  }
+
+  // 7. Recommended next steps
+  const nextSteps: string[] = [];
+  const crossBranchCases = bundle.cases.filter((c) => c.successOnDifferentBranch);
+  const unknownBranchCases = bundle.cases.filter(
+    (c) => !c.successOnDifferentBranch && hasUnknownRecoveryBranch(c)
+  );
+  const stillFailingCases = problematicCases.filter(
+    (c) => !c.successOnDifferentBranch && !hasUnknownRecoveryBranch(c)
+  );
+
+  if (crossBranchCases.length > 0) {
+    const labels = crossBranchCases
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    nextSteps.push(
+      locale === 'en'
+        ? `- Before re-running, confirm the target branch and current code version, then re-run only ${labels} if needed to confirm the fix on the failing branch.`
+        : `- Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только ${labels}, чтобы подтвердить исправление на ветке с ошибкой.`
+    );
+  }
+  if (unknownBranchCases.length > 0) {
+    const labels = unknownBranchCases
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    nextSteps.push(
+      locale === 'en'
+        ? `- Confirm the target branch and whether the passing run applies to it, then re-run only ${labels} if needed.`
+        : `- Уточни целевую ветку и проверь, относится ли успешный запуск к нужной ветке, затем при необходимости повтори только ${labels}.`
+    );
+  }
+  if (stillFailingCases.length > 0) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- First inspect the repository files and changes since the previous failures so you do not blindly repeat a failing step under identical conditions.'
+        : '- Сначала проверь состояние файлов и изменения в репозитории по сравнению с моментом предыдущих падений, чтобы не повторять без причины уже падавший шаг с теми же условиями.'
+    );
+    nextSteps.push(
+      locale === 'en'
+        ? '- Once the root cause or inputs have changed, re-running the targeted check is justified to verify the result.'
+        : '- Если причина ошибки устранена или входные данные изменились, повторный запуск проверки обоснован и поможет подтвердить результат.'
+    );
+  } else if (
+    crossBranchCases.length === 0 &&
+    unknownBranchCases.length === 0 &&
+    bundle.cases.length > 0
+  ) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Verify whether related files changed after the latest recorded run and run a targeted check on the current state if needed.'
+        : '- Проверь, менялись ли связанные файлы после последнего зафиксированного запуска, и при необходимости выполни целевую проверку актуального состояния.'
+    );
+  } else if (bundle.cases.length === 0) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Select relevant commands in the report and inspect related files in the working directory before running checks.'
+        : '- Выбери релевантные команды в отчёте и проверь состояние связанных файлов в рабочей директории перед запуском проверок.'
+    );
+  }
+
+  const staleChecks = bundle.checks.filter(
+    (chk) =>
+      chk.lastStatus === 'ok' &&
+      !chk.successOnDifferentBranch &&
+      !hasUnknownRecoveryBranch(chk) &&
+      (chk.freshness === 'different_branch' ||
+        chk.freshness === 'different_commit' ||
+        chk.freshness === 'version_unknown' ||
+        chk.freshness === 'same_branch_commit_unknown')
+  );
+  if (staleChecks.length > 0) {
+    const staleNames = staleChecks
+      .map((chk) => (locale === 'ru' ? formatLabelGenitiveRu(chk) : chk.safeLabel))
+      .join(', ');
+    nextSteps.push(
+      locale === 'en'
+        ? `- Check relevance note: ${staleNames} did not match a verified current commit — confirm against the current working tree.`
+        : `- Учитывай актуальность проверок: для ${staleNames} не подтверждено совпадение с актуальным коммитом — проверь состояние рабочего дерева.`
+    );
+  }
+
+  const hasIncompleteRunData = bundle.hasIncompleteData || bundle.hasTruncatedData;
+  const hasMissingBranches = bundle.cases.some(
+    (c) => hasUnknownRecoveryBranch(c) || hasUnknownRegressionBranch(c)
+  );
+  if (hasIncompleteRunData) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Confirm the actual outcome of runs with unknown or canceled status in the source logs.'
+        : '- Уточни фактический результат запусков с неизвестным или отменённым статусом в исходных журналах.'
+    );
+  }
+  if (hasMissingBranches) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Verify missing Git branch details for the recorded runs in the source logs.'
+        : '- Уточни отсутствующие сведения о ветках Git для зафиксированных запусков в исходных журналах.'
+    );
+  }
+  if (bundle.multipleProjectsMixed) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Note that commands from multiple projects were manually combined in this summary — verify the working directory before acting.'
+        : '- Учитывай, что в эту сводку вручную включены команды из нескольких проектов — проверь рабочий каталог перед выполнением действий.'
+    );
+  }
+  sections.push(
+    locale === 'en'
+      ? `## Recommended next steps\n${nextSteps.join('\n')}`
+      : `## Рекомендуемые следующие действия\n${nextSteps.join('\n')}`
+  );
+
+  // 8. Reliability limitations
+  sections.push(
+    locale === 'en'
+      ? '## Reliability limitations\n- This summary reflects only shell command records from the selected logs. It cannot see code edits, non-shell tool calls, manual checks outside logs, or uncommitted changes in the working tree (even when branch or commit matches); full anonymity of arbitrary user-typed text is not guaranteed.'
+      : '## Ограничения достоверности\n- Сводка отражает только записи команд оболочки из выбранных журналов. Она не видит правки кода, не-shell вызовы инструментов, ручные проверки вне журналов и текущее состояние рабочего дерева (даже совпадение ветки и коммита не исключает незафиксированных локальных изменений); полная анонимность произвольного пользовательского текста не гарантируется.'
+  );
+
+  return sections.join('\n\n');
+}
+
+export function generateHandoffText(
+  bundle: HandoffFactBundle,
+  preset: HandoffPresetId,
+  locale: Locale = 'ru'
+): string {
+  switch (preset) {
+    case 'brief':
+      return renderBrief(bundle, locale);
+    case 'checklist':
+      return renderChecklist(bundle, locale);
+    case 'continuation_prompt':
+      return renderContinuationPrompt(bundle, locale);
+  }
+}
+
+export function buildCaseHandoff(
+  group: CommandGroup,
+  preset: HandoffPresetId,
+  options?: { taskGoal?: string; customLabel?: string; locale?: Locale }
+): { bundle: HandoffFactBundle; text: string } {
+  const locale = options?.locale ?? 'ru';
+  const bundle = buildCaseFactBundle(group, options);
+  return {
+    bundle,
+    text: generateHandoffText(bundle, preset, locale),
+  };
+}
+
+export function buildReportHandoff(
+  report: AnalysisReport,
+  selection: HandoffSelectionState,
+  preset: HandoffPresetId,
+  options?: { taskGoal?: string; customLabels?: Record<string, string>; locale?: Locale }
+): { bundle: HandoffFactBundle; text: string } {
+  const locale = options?.locale ?? 'ru';
+  const bundle = buildReportFactBundle(report, selection, options);
+  return {
+    bundle,
+    text: generateHandoffText(bundle, preset, locale),
+  };
+}

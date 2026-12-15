@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { useState } from 'preact/hooks';
+import type { RunEvent } from '../../core/types';
+import type { Dictionary, Locale } from '../../i18n/index';
+import {
+  formatDateLong,
+  formatDuration,
+  formatTimestamp,
+  formatTimeShort,
+  getRunModelChanges,
+} from '../utils';
+import { StatusIcon } from './Icons';
+import { AgentGlyph, Mark } from './Marks';
+
+const MAX_COLLAPSED_RUNS = 30;
+
+interface TimelineProps {
+  runs: readonly RunEvent[];
+  locale: Locale;
+  dict: Dictionary;
+}
+
+export function Timeline({ runs, locale, dict }: TimelineProps) {
+  const [all, setAll] = useState(false);
+  const changes = getRunModelChanges(runs);
+  const compact = !all && runs.length > MAX_COLLAPSED_RUNS;
+  const items = compact
+    ? [0, ...Array.from({ length: 29 }, (_, i) => runs.length - 29 + i)]
+    : runs.map((_, i) => i);
+  const date = (r: RunEvent) => formatDateLong(r.startedAt, locale);
+  const oneDay = runs.length > 0 && date(runs[0]!) === date(runs.at(-1)!);
+
+  return (
+    <section
+      className="timeline-section"
+      aria-label={dict.timeline.ariaLabel}
+    >
+      <div className="section-head">
+        <h3>{dict.timeline.title}</h3>
+        {oneDay && <span className="run-day">{date(runs[0]!)}</span>}
+      </div>
+      <div className="run-table">
+        <div className="run-grid run-labels" aria-hidden="true">
+          <span>{dict.timeline.timeCol}</span>
+          <span>{dict.timeline.agentCol}</span>
+          <span>{dict.timeline.modelCol}</span>
+          <span>{dict.timeline.durationCol}</span>
+          <span>{dict.timeline.statusCol}</span>
+        </div>
+        {items.map((i, pos) => {
+          const r = runs[i]!;
+          const duration = formatDuration(r.startedAt, r.completedAt, dict);
+          const startShort = formatTimeShort(r.startedAt, locale);
+          const endShort =
+            r.completedAt !== null
+              ? formatTimeShort(r.completedAt, locale)
+              : null;
+
+          return (
+            <div key={i}>
+              {compact && pos === 1 && (
+                <button
+                  type="button"
+                  className="run-more"
+                  onClick={() => setAll(true)}
+                >
+                  {dict.timeline.showMore} {runs.length - 30}
+                </button>
+              )}
+              <details className="run-item">
+                <summary className="run-grid">
+                  <span className="run-time">
+                    {!oneDay && <small>{date(r)}</small>}
+                    <span className="run-time-range">
+                      {startShort}
+                      {endShort && (
+                        <span className="run-time-end"> → {endShort}</span>
+                      )}
+                    </span>
+                  </span>
+                  <span className="agent">
+                    <AgentGlyph agent={r.agent} />
+                    {r.agent}
+                  </span>
+                  <span className="run-model" title={r.model || ''}>
+                    {r.model || '—'}
+                  </span>
+                  <span className="duration">{duration || '—'}</span>
+                  <span className={`run-status ${r.status}`}>
+                    <StatusIcon status={r.status} size={16} />
+                    <span>{dict.statuses[r.status]}</span>
+                    {r.parallelOverlap && (
+                      <span className="signal-chip is-warning parallel-chip">
+                        {dict.timeline.parallelRun}
+                      </span>
+                    )}
+                  </span>
+                  <Mark name="next" size={16} />
+                </summary>
+                <div className="run-info">
+                  <p>
+                    {dict.statusReasons[r.statusReason]}
+                    {r.errorClusterId != null &&
+                      ` · ${dict.timeline.errorClusterPrefix}${r.errorClusterId}`}
+                    {r.parallelOverlap && ` · ${dict.timeline.parallelRun}`}
+                  </p>
+                  {r.model && (
+                    <p>
+                      {dict.timeline.modelLabel} · <code>{r.model}</code>
+                      {changes[i] && ` · ${dict.timeline.modelChanged}`}
+                    </p>
+                  )}
+                  {duration && (
+                    <p className="narrow-only">
+                      {dict.timeline.durationLabel} · {duration}
+                    </p>
+                  )}
+                  <p>
+                    {dict.timeline.startedLabel} ·{' '}
+                    {formatTimestamp(r.startedAt, locale, dict)} ·{' '}
+                    {dict.timeline.completedLabel} ·{' '}
+                    {r.completedAt === null
+                      ? dict.timeline.notRecorded
+                      : formatTimestamp(r.completedAt, locale, dict)}
+                  </p>
+                  {(r.gitBranch || r.gitCommit) && (
+                    <p>
+                      {r.gitBranch && (
+                        <>
+                          {dict.timeline.gitMetaPrefix} ·{' '}
+                          <code>{r.gitBranch}</code>
+                        </>
+                      )}
+                      {r.gitBranch && r.gitCommit && ' · '}
+                      {r.gitCommit && (
+                        <>
+                          {dict.timeline.commitPrefix} ·{' '}
+                          <code>{r.gitCommit.slice(0, 12)}</code>
+                        </>
+                      )}
+                      {typeof r.gitDirty === 'boolean' &&
+                        ` · ${
+                          r.gitDirty
+                            ? dict.timeline.dirtyTree
+                            : dict.timeline.cleanTree
+                        }`}
+                    </p>
+                  )}
+                  <p>
+                    {dict.timeline.filePrefix} {r.fileSlot} {r.fileName} ·{' '}
+                    {r.callRef}
+                    {r.resultRef && ` → ${r.resultRef}`}
+                  </p>
+                </div>
+              </details>
+            </div>
+          );
+        })}
+      </div>
+      {all && (
+        <button
+          type="button"
+          className="run-more"
+          onClick={() => setAll(false)}
+        >
+          {dict.timeline.collapse}
+        </button>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,837 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { applyGitStateTracking } from './gitState';
+import {
+  LIMITS,
+  type AgentName,
+  type AnalysisReport,
+  type BranchComparison,
+  type CaseClassification,
+  type CheckAssessment,
+  type CheckFreshness,
+  type CommandGroup,
+  type ErrorCluster,
+  type MissingBranchSide,
+  type ProjectSummary,
+  type RunEvent,
+  type VerifiedCheckRef,
+} from './types';
+import { isVerificationCommand } from './verifyCmd';
+
+const COMMIT_INVALIDATING_CMD_RE =
+  /(?:^|\s|&&|;)git\s+(?:-[^\s]+\s+)*(?:pull|rebase|merge|reset|cherry-pick)(?:\s|$)/i;
+const COMMIT_SUBCMD_RE =
+  /(?:^|\s|&&|;)git\s+(?:-[^\s]+\s+)*commit(?:\s|$)/i;
+const HEX_SHA_RE = /^[0-9a-f]{7,40}$/;
+
+const FRESHNESS_SEVERITY: Record<CheckFreshness, number> = {
+  needs_attention: 0,
+  different_branch: 1,
+  different_commit: 2,
+  same_branch_commit_unknown: 3,
+  version_unknown: 4,
+  matches_known_version: 5,
+};
+
+function normBranch(b?: string | null): string | null {
+  return typeof b === 'string' && b.trim() ? b.trim() : null;
+}
+
+function commitsMatch(a: string, b: string): boolean {
+  const na = a.trim().toLowerCase();
+  const nb = b.trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (HEX_SHA_RE.test(na) && HEX_SHA_RE.test(nb)) {
+    return na.startsWith(nb) || nb.startsWith(na);
+  }
+  return false;
+}
+
+function effectiveCheckSeverity(c: CheckAssessment): number {
+  if (c.freshness === 'needs_attention') return 0;
+  if (c.successOnDifferentBranch || c.freshness === 'different_branch') return 1;
+  return FRESHNESS_SEVERITY[c.freshness];
+}
+
+function compareEvents(a: RunEvent, b: RunEvent): number {
+  if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+  const aComp = a.completedAt ?? Number.MAX_SAFE_INTEGER;
+  const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
+  if (aComp !== bComp) return aComp - bComp;
+  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
+  return a.callRef.localeCompare(b.callRef);
+}
+
+function outcomeTime(e: RunEvent): number {
+  return e.completedAt !== null && e.completedAt >= e.startedAt ? e.completedAt : e.startedAt;
+}
+
+function compareByCompletion(a: RunEvent, b: RunEvent): number {
+  const aOut = outcomeTime(a);
+  const bOut = outcomeTime(b);
+  if (aOut !== bOut) return aOut - bOut;
+  if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
+  return a.callRef.localeCompare(b.callRef);
+}
+
+function detectSuccessBetweenFailures(runsByCompletion: RunEvent[]): boolean {
+  let seenFail = false;
+  let seenPassAfterFail = false;
+  for (const r of runsByCompletion) {
+    if (r.status === 'error') {
+      if (seenPassAfterFail) return true;
+      seenFail = true;
+    } else if (r.status === 'ok' && seenFail) {
+      seenPassAfterFail = true;
+    }
+  }
+  return false;
+}
+
+function classifyGroup(params: {
+  runCount: number;
+  lastStatus: RunEvent['status'];
+  match: boolean;
+  regressedAfterSuccess: boolean;
+  successOnDifferentBranch: boolean;
+  distinctErrorCount: number;
+  failCount: number;
+}): { classification: CaseClassification; priority: number } {
+  const {
+    runCount,
+    lastStatus,
+    match,
+    regressedAfterSuccess,
+    successOnDifferentBranch,
+    distinctErrorCount,
+    failCount,
+  } = params;
+
+  if (runCount <= 1) {
+    return { classification: 'single_run', priority: 90 };
+  }
+
+  if (lastStatus === 'error') {
+    if (match) {
+      return { classification: 'repeated_error', priority: regressedAfterSuccess ? 8 : 10 };
+    }
+    if (regressedAfterSuccess) {
+      return { classification: 'regressed_after_success', priority: 20 };
+    }
+    if (distinctErrorCount >= 2) {
+      return { classification: 'different_errors', priority: 30 };
+    }
+    return { classification: 'single_error_repeat', priority: 35 };
+  }
+
+  if (lastStatus === 'unknown') {
+    return { classification: 'unknown_latest', priority: failCount > 0 ? 40 : 45 };
+  }
+
+  if (lastStatus === 'canceled') {
+    return { classification: 'canceled_latest', priority: 50 };
+  }
+
+  // lastStatus === 'ok'
+  if (successOnDifferentBranch) {
+    return { classification: 'cross_branch_unconfirmed', priority: 25 };
+  }
+  if (failCount > 0) {
+    return { classification: 'recovered_after_error', priority: match ? 60 : 65 };
+  }
+
+  return { classification: 'routine_success', priority: 80 };
+}
+
+function computeCheckFreshness(params: {
+  lastStatus: RunEvent['status'];
+  checkBranch: string | null;
+  checkCommit: string | null;
+  projectLatestBranch: string | null;
+  projectLatestCommit: string | null;
+}): CheckFreshness {
+  const {
+    lastStatus,
+    checkBranch,
+    checkCommit,
+    projectLatestBranch,
+    projectLatestCommit,
+  } = params;
+
+  if (lastStatus !== 'ok') {
+    return 'needs_attention';
+  }
+  if (checkBranch && projectLatestBranch && checkBranch !== projectLatestBranch) {
+    return 'different_branch';
+  }
+  if (checkCommit && projectLatestCommit && !commitsMatch(checkCommit, projectLatestCommit)) {
+    return 'different_commit';
+  }
+  if (checkCommit && projectLatestCommit && commitsMatch(checkCommit, projectLatestCommit)) {
+    return 'matches_known_version';
+  }
+  if (checkBranch && projectLatestBranch && checkBranch === projectLatestBranch) {
+    return 'same_branch_commit_unknown';
+  }
+  return 'version_unknown';
+}
+
+function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
+  latestGitBranch: string | null;
+  latestGitCommit: string | null;
+} {
+  let latestGitBranch: string | null = null;
+  for (let i = scopeEventsByCompletion.length - 1; i >= 0; i--) {
+    const branch = scopeEventsByCompletion[i]!.gitBranch;
+    if (typeof branch === 'string' && branch.trim()) {
+      latestGitBranch = branch.trim();
+      break;
+    }
+  }
+
+  let latestGitCommit: string | null = null;
+  for (let i = scopeEventsByCompletion.length - 1; i >= 0; i--) {
+    const e = scopeEventsByCompletion[i]!;
+    const branch = normBranch(e.gitBranch);
+    const commit =
+      typeof e.gitCommit === 'string' && e.gitCommit.trim() ? e.gitCommit.trim() : null;
+
+    if (latestGitBranch !== null && branch !== null && branch !== latestGitBranch) {
+      break;
+    }
+    if (commit) {
+      latestGitCommit = commit;
+      break;
+    }
+    if (
+      e.status === 'ok' &&
+      (COMMIT_INVALIDATING_CMD_RE.test(e.cmd) ||
+        (COMMIT_SUBCMD_RE.test(e.cmd) && !/--dry-run\b/.test(e.cmd)))
+    ) {
+      break;
+    }
+  }
+
+  return { latestGitBranch, latestGitCommit };
+}
+
+export function analyze(events: RunEvent[], join = false): AnalysisReport {
+  const sorted = events.map((e) => ({ ...e })).sort(compareEvents);
+
+  const seen = new Set<string>();
+  const dedupedEvents: RunEvent[] = [];
+  let duplicateCount = 0;
+
+  for (const e of sorted) {
+    const dedupeKey = JSON.stringify([
+      e.agent,
+      e.callId || e.sessionId,
+      e.startedAt,
+      e.cmd,
+      e.cwd,
+    ]);
+    if (seen.has(dedupeKey)) {
+      duplicateCount++;
+      continue;
+    }
+    seen.add(dedupeKey);
+    dedupedEvents.push(e);
+  }
+
+  applyGitStateTracking(dedupedEvents);
+
+  const projectIdsByScope = new Map<string, number>();
+  const scopeKindsByScope = new Map<string, 'cwd' | 'session' | 'joined'>();
+  const eventsByScope = new Map<string, RunEvent[]>();
+  const groupsByKey = new Map<
+    string,
+    {
+      key: string;
+      projectId: number;
+      scope: string;
+      scopeKind: 'cwd' | 'session' | 'joined';
+      cmd: string;
+      runs: RunEvent[];
+    }
+  >();
+
+  const uniqueSessionIds = new Set<string>();
+  const totalRuns = dedupedEvents.length;
+
+  for (const e of dedupedEvents) {
+    if (e.sessionId) {
+      uniqueSessionIds.add(e.sessionId);
+    } else {
+      uniqueSessionIds.add(`file:${e.fileSlot}`);
+    }
+
+    const scope = join ? '*' : e.cwd || e.sessionId || `file:${e.fileSlot}`;
+    const scopeKind: 'cwd' | 'session' | 'joined' = join ? 'joined' : e.cwd ? 'cwd' : 'session';
+
+    if (!projectIdsByScope.has(scope)) {
+      projectIdsByScope.set(scope, projectIdsByScope.size + 1);
+      scopeKindsByScope.set(scope, scopeKind);
+    }
+    const projectId = projectIdsByScope.get(scope)!;
+
+    let scopeList = eventsByScope.get(scope);
+    if (!scopeList) {
+      scopeList = [];
+      eventsByScope.set(scope, scopeList);
+    }
+    scopeList.push(e);
+
+    const groupKey = JSON.stringify([scope, e.cmd]);
+    let bucket = groupsByKey.get(groupKey);
+    if (!bucket) {
+      bucket = {
+        key: groupKey,
+        projectId,
+        scope,
+        scopeKind,
+        cmd: e.cmd,
+        runs: [],
+      };
+      groupsByKey.set(groupKey, bucket);
+    }
+    bucket.runs.push(e);
+  }
+
+  const lastVerifiedByScope = new Map<string, VerifiedCheckRef>();
+  const allCheckRefs: VerifiedCheckRef[] = [];
+  const scopeCompletionEvents = new Map<string, RunEvent[]>();
+
+  for (const [scope, scopeEvents] of eventsByScope.entries()) {
+    const projectId = projectIdsByScope.get(scope)!;
+    const byCompletion = [...scopeEvents].sort(compareByCompletion);
+    scopeCompletionEvents.set(scope, byCompletion);
+
+    const verifiedRefs: Array<{ event: RunEvent; ref: VerifiedCheckRef }> = [];
+    for (const e of byCompletion) {
+      if (e.status === 'ok' && isVerificationCommand(e.cmd)) {
+        const ref: VerifiedCheckRef = {
+          groupKey: JSON.stringify([scope, e.cmd]),
+          groupNumber: 0,
+          projectId,
+          agent: e.agent,
+          cmd: e.cmd,
+          startedAt: e.startedAt,
+          completedAt: e.completedAt,
+          fileSlot: e.fileSlot,
+          callRef: e.callRef,
+          resultRef: e.resultRef,
+          gitBranch: e.gitBranch ?? null,
+          gitCommit: e.gitCommit ?? null,
+        };
+        verifiedRefs.push({ event: e, ref });
+        allCheckRefs.push(ref);
+      }
+    }
+
+    if (verifiedRefs.length > 0) {
+      lastVerifiedByScope.set(scope, verifiedRefs[verifiedRefs.length - 1]!.ref);
+    }
+
+    for (const e of scopeEvents) {
+      if (e.status === 'ok') {
+        e.previousCheck = null;
+        continue;
+      }
+      let matchedRef: VerifiedCheckRef | null = null;
+      for (let i = verifiedRefs.length - 1; i >= 0; i--) {
+        const candidate = verifiedRefs[i]!;
+        if (candidate.event === e) {
+          continue;
+        }
+        const finishedBeforeStart =
+          candidate.event.completedAt !== null
+            ? candidate.event.completedAt <= e.startedAt
+            : candidate.event.startedAt < e.startedAt;
+        if (finishedBeforeStart) {
+          matchedRef = candidate.ref;
+          break;
+        }
+      }
+      e.previousCheck = matchedRef;
+    }
+  }
+
+  const groups: CommandGroup[] = [];
+
+  for (const bucket of groupsByKey.values()) {
+    const runs = bucket.runs;
+
+    let active: RunEvent[] = [];
+    for (const r of runs) {
+      active = active.filter(
+        (prev) =>
+          (prev.statusReason === 'background_running' && prev.completedAt === null) ||
+          outcomeTime(prev) > r.startedAt
+      );
+      if (active.length > 0) {
+        r.parallelOverlap = true;
+        for (const prev of active) {
+          prev.parallelOverlap = true;
+        }
+      }
+      active.push(r);
+    }
+    const hasParallelRuns = runs.some((r) => r.parallelOverlap === true);
+
+    const runsByCompletion = [...runs].sort(compareByCompletion);
+    const last = runsByCompletion[runsByCompletion.length - 1]!;
+
+    let failCount = 0;
+    let passCount = 0;
+    let unknownCount = 0;
+    let canceledCount = 0;
+    let hasTruncatedError = false;
+    let hasEmptyError = false;
+    let hasTooLargeError = false;
+    let lastSuccessRun: RunEvent | null = null;
+
+    const sessionIds = new Set<string>();
+    const agents: AgentName[] = [];
+    const modelsUsed: string[] = [];
+    const branches: string[] = [];
+    const commits: string[] = [];
+    const errorBuckets = new Map<string, RunEvent[]>();
+
+    for (const r of runsByCompletion) {
+      if (r.status === 'ok') {
+        lastSuccessRun = r;
+      }
+    }
+
+    for (const r of runs) {
+      sessionIds.add(r.sessionId || `file:${r.fileSlot}`);
+      if (!agents.includes(r.agent)) {
+        agents.push(r.agent);
+      }
+      if (r.model && !modelsUsed.includes(r.model)) {
+        modelsUsed.push(r.model);
+      }
+      if (r.gitBranch && !branches.includes(r.gitBranch)) {
+        branches.push(r.gitBranch);
+      }
+      if (r.gitCommit && !commits.includes(r.gitCommit)) {
+        commits.push(r.gitCommit);
+      }
+
+      if (r.status === 'ok') {
+        passCount++;
+      } else if (r.status === 'error') {
+        failCount++;
+        r.outputPreview = r.output.slice(0, LIMITS.ERROR_PREVIEW_CHARS);
+        r.errorClusterId = null;
+
+        if (r.outputTruncated) {
+          hasTruncatedError = true;
+        }
+        if (r.output.length === 0) {
+          hasEmptyError = true;
+        }
+        if (r.outputTooLarge || r.output.length > LIMITS.MAX_ERROR_MATCH_CHARS) {
+          r.outputTooLarge = true;
+          hasTooLargeError = true;
+        }
+
+        if (
+          r.output.length > 0 &&
+          !r.outputTruncated &&
+          r.output.length <= LIMITS.MAX_ERROR_MATCH_CHARS
+        ) {
+          let list = errorBuckets.get(r.output);
+          if (!list) {
+            list = [];
+            errorBuckets.set(r.output, list);
+          }
+          list.push(r);
+        }
+      } else if (r.status === 'unknown') {
+        unknownCount++;
+      } else if (r.status === 'canceled') {
+        canceledCount++;
+      }
+    }
+
+    let nextClusterId = 1;
+    let matchedErrorCount = 0;
+    const errorClusters: ErrorCluster[] = [];
+
+    for (const clusterRuns of errorBuckets.values()) {
+      if (clusterRuns.length >= 2) {
+        const clusterId = nextClusterId++;
+        const clusterSessions = new Set<string>();
+        const clusterAgents: AgentName[] = [];
+        const clusterBranches: string[] = [];
+        let firstAt = clusterRuns[0]!.startedAt;
+        let lastAt = outcomeTime(clusterRuns[0]!);
+
+        for (const cr of clusterRuns) {
+          cr.errorClusterId = clusterId;
+          clusterSessions.add(cr.sessionId || `file:${cr.fileSlot}`);
+          if (!clusterAgents.includes(cr.agent)) {
+            clusterAgents.push(cr.agent);
+          }
+          if (cr.gitBranch && !clusterBranches.includes(cr.gitBranch)) {
+            clusterBranches.push(cr.gitBranch);
+          }
+          if (cr.startedAt < firstAt) {
+            firstAt = cr.startedAt;
+          }
+          const crOut = outcomeTime(cr);
+          if (crOut > lastAt) {
+            lastAt = crOut;
+          }
+        }
+
+        matchedErrorCount += clusterRuns.length;
+        errorClusters.push({
+          id: clusterId,
+          count: clusterRuns.length,
+          sessionCount: clusterSessions.size,
+          agents: clusterAgents,
+          branches: clusterBranches,
+          firstAt,
+          lastAt,
+          preview: clusterRuns[0]!.output.slice(0, LIMITS.ERROR_PREVIEW_CHARS),
+          sampleFileSlot: clusterRuns[0]!.fileSlot,
+          sampleCallRef: clusterRuns[0]!.callRef,
+        });
+      }
+    }
+
+    const clusterCount = errorClusters.length;
+    const largestClusterCount =
+      errorClusters.length > 0 ? Math.max(...errorClusters.map((c) => c.count)) : 0;
+    const distinctErrorCount = errorBuckets.size;
+    const match = matchedErrorCount >= 2;
+    const sessionCount = sessionIds.size;
+    const cross = sessionCount > 1;
+    const withinSession = runs.length > 1 && sessionCount === 1;
+    const modelSwitched = modelsUsed.length > 1;
+    const hasMixedBranches = branches.length > 1;
+    const successBetweenFailures = detectSuccessBetweenFailures(runsByCompletion);
+
+    let successOnDifferentBranch = false;
+    let recoveredAfterFailure = false;
+    let recoveryBranchComparison: BranchComparison | null = null;
+    let recoveryBranchMissingSide: MissingBranchSide = null;
+    if (last.status === 'ok' && failCount > 0) {
+      const lastBranch = normBranch(last.gitBranch);
+      const failedBranches = new Set<string>();
+      let hasUnknownErrorBranch = false;
+      for (const r of runsByCompletion) {
+        if (r.status === 'error') {
+          const rb = normBranch(r.gitBranch);
+          if (rb) {
+            failedBranches.add(rb);
+          } else {
+            hasUnknownErrorBranch = true;
+          }
+        }
+      }
+
+      let hasUnconfirmedKnownBranchWithUnknownPass = false;
+      let hasConfirmedDifferentBranch = false;
+      for (const b of failedBranches) {
+        let lastErrIdx = -1;
+        for (let i = runsByCompletion.length - 1; i >= 0; i--) {
+          const r = runsByCompletion[i]!;
+          if (r.status === 'error' && normBranch(r.gitBranch) === b) {
+            lastErrIdx = i;
+            break;
+          }
+        }
+        let hasSubsequentOkOnB = false;
+        let hasSubsequentUnknownOk = false;
+        for (let i = lastErrIdx + 1; i < runsByCompletion.length; i++) {
+          const r = runsByCompletion[i]!;
+          if (r.status === 'ok') {
+            const rb = normBranch(r.gitBranch);
+            if (rb === b) {
+              hasSubsequentOkOnB = true;
+              break;
+            }
+            if (rb === null) {
+              hasSubsequentUnknownOk = true;
+            }
+          }
+        }
+        if (!hasSubsequentOkOnB) {
+          if (hasSubsequentUnknownOk) {
+            hasUnconfirmedKnownBranchWithUnknownPass = true;
+          } else {
+            hasConfirmedDifferentBranch = true;
+          }
+        }
+      }
+
+      if (hasConfirmedDifferentBranch) {
+        recoveryBranchComparison = 'different';
+        recoveryBranchMissingSide = null;
+        successOnDifferentBranch = true;
+        recoveredAfterFailure = false;
+      } else if (hasUnconfirmedKnownBranchWithUnknownPass) {
+        recoveryBranchComparison = 'unknown';
+        recoveryBranchMissingSide = 'pass';
+        successOnDifferentBranch = false;
+        recoveredAfterFailure = true;
+      } else if (hasUnknownErrorBranch) {
+        recoveryBranchComparison = 'unknown';
+        recoveryBranchMissingSide = lastBranch !== null ? 'error' : 'both';
+        successOnDifferentBranch = false;
+        recoveredAfterFailure = true;
+      } else {
+        recoveryBranchComparison = 'same';
+        recoveryBranchMissingSide = null;
+        successOnDifferentBranch = false;
+        recoveredAfterFailure = true;
+      }
+    }
+
+    let regressedAfterSuccess = false;
+    let passedOnDifferentBranch = false;
+    let regressionBranchComparison: BranchComparison | null = null;
+    let regressionBranchMissingSide: MissingBranchSide = null;
+    if (last.status === 'error' && passCount > 0) {
+      const lastBranch = normBranch(last.gitBranch);
+      const okRuns = runsByCompletion.filter((r) => r.status === 'ok');
+      const hasSameBranchPass =
+        lastBranch !== null && okRuns.some((r) => normBranch(r.gitBranch) === lastBranch);
+      const hasUnknownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) === null);
+      const hasKnownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) !== null);
+
+      if (hasSameBranchPass) {
+        regressionBranchComparison = 'same';
+        regressionBranchMissingSide = null;
+        regressedAfterSuccess = true;
+        passedOnDifferentBranch = false;
+      } else if (lastBranch !== null && !hasUnknownPassBranch) {
+        regressionBranchComparison = 'different';
+        regressionBranchMissingSide = null;
+        regressedAfterSuccess = false;
+        passedOnDifferentBranch = true;
+      } else {
+        regressionBranchComparison = 'unknown';
+        regressionBranchMissingSide =
+          lastBranch === null ? (hasKnownPassBranch ? 'error' : 'both') : 'pass';
+        regressedAfterSuccess = true;
+        passedOnDifferentBranch = false;
+      }
+    }
+
+    const { classification, priority } = classifyGroup({
+      runCount: runs.length,
+      lastStatus: last.status,
+      match,
+      regressedAfterSuccess,
+      successOnDifferentBranch,
+      distinctErrorCount,
+      failCount,
+    });
+
+    const isVerificationCheck = isVerificationCommand(bucket.cmd);
+
+    groups.push({
+      key: bucket.key,
+      number: 0,
+      projectId: bucket.projectId,
+      scope: bucket.scope,
+      scopeKind: bucket.scopeKind,
+      cmd: bucket.cmd,
+      runs,
+      last,
+      classification,
+      priority,
+      match,
+      matchedErrorCount,
+      distinctErrorCount,
+      errorClusters,
+      clusterCount,
+      largestClusterCount,
+      failCount,
+      passCount,
+      unknownCount,
+      canceledCount,
+      cross,
+      withinSession,
+      sessionCount,
+      agents,
+      modelsUsed,
+      modelSwitched,
+      branches,
+      commits,
+      hasMixedBranches,
+      successBetweenFailures,
+      regressedAfterSuccess,
+      recoveredAfterFailure,
+      successOnDifferentBranch,
+      passedOnDifferentBranch,
+      recoveryBranchComparison,
+      recoveryBranchMissingSide,
+      regressionBranchComparison,
+      regressionBranchMissingSide,
+      isVerificationCheck,
+      freshness: null,
+      hasParallelRuns,
+      hasTruncatedError,
+      hasEmptyError,
+      hasTooLargeError,
+      lastSuccessRun,
+      projectLastVerifiedCheck: null,
+    });
+  }
+
+  groups.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.cross !== b.cross) return Number(b.cross) - Number(a.cross);
+    if (a.matchedErrorCount !== b.matchedErrorCount) {
+      return b.matchedErrorCount - a.matchedErrorCount;
+    }
+    const aOut = outcomeTime(a.last);
+    const bOut = outcomeTime(b.last);
+    if (aOut !== bOut) return bOut - aOut;
+    if (a.last.startedAt !== b.last.startedAt) return b.last.startedAt - a.last.startedAt;
+    if (a.runs.length !== b.runs.length) return b.runs.length - a.runs.length;
+    return a.key.localeCompare(b.key);
+  });
+
+  const groupNumberByKey = new Map<string, number>();
+  groups.forEach((g, idx) => {
+    g.number = idx + 1;
+    groupNumberByKey.set(g.key, g.number);
+  });
+
+  for (const ref of allCheckRefs) {
+    ref.groupNumber = groupNumberByKey.get(ref.groupKey) ?? 0;
+  }
+
+  for (const g of groups) {
+    g.projectLastVerifiedCheck = lastVerifiedByScope.get(g.scope) ?? null;
+  }
+
+  const projects: ProjectSummary[] = [];
+  for (const [scope, projectId] of projectIdsByScope.entries()) {
+    const scopeKind = scopeKindsByScope.get(scope)!;
+    const projectGroups = groups.filter((g) => g.projectId === projectId);
+    const scopeByCompletion = scopeCompletionEvents.get(scope) ?? [];
+    const { latestGitBranch, latestGitCommit } = resolveProjectGitState(scopeByCompletion);
+
+    const checks: CheckAssessment[] = [];
+    for (const g of projectGroups) {
+      if (!g.isVerificationCheck) {
+        continue;
+      }
+      const checkBranch = g.last.gitBranch ?? null;
+      const checkCommit = g.last.gitCommit ?? null;
+      const freshness = computeCheckFreshness({
+        lastStatus: g.last.status,
+        checkBranch,
+        checkCommit,
+        projectLatestBranch: latestGitBranch,
+        projectLatestCommit: latestGitCommit,
+      });
+      g.freshness = freshness;
+      checks.push({
+        groupKey: g.key,
+        groupNumber: g.number,
+        projectId,
+        cmd: g.cmd,
+        lastStatus: g.last.status,
+        lastAgent: g.last.agent,
+        startedAt: g.last.startedAt,
+        completedAt: g.last.completedAt,
+        freshness,
+        gitBranch: checkBranch,
+        gitCommit: checkCommit,
+        projectLatestBranch: latestGitBranch,
+        projectLatestCommit: latestGitCommit,
+        successOnDifferentBranch: g.successOnDifferentBranch,
+        recoveryBranchComparison: g.recoveryBranchComparison,
+        recoveryBranchMissingSide: g.recoveryBranchMissingSide,
+        uncommittedCaveat: true,
+      });
+    }
+
+    checks.sort((a, b) => {
+      const sevDiff = effectiveCheckSeverity(a) - effectiveCheckSeverity(b);
+      if (sevDiff !== 0) return sevDiff;
+      const aOut = a.completedAt ?? a.startedAt;
+      const bOut = b.completedAt ?? b.startedAt;
+      if (aOut !== bOut) return bOut - aOut;
+      return a.groupNumber - b.groupNumber;
+    });
+
+    projects.push({
+      projectId,
+      scope,
+      scopeKind,
+      cwdDisplay: scopeKind === 'cwd' ? scope : null,
+      groupCount: projectGroups.length,
+      repeatedCount: projectGroups.filter((g) => g.runs.length > 1).length,
+      unresolvedErrorCount: projectGroups.filter((g) => g.last.status === 'error').length,
+      lastVerifiedCheck: lastVerifiedByScope.get(scope) ?? null,
+      latestGitBranch,
+      latestGitCommit,
+      checks,
+    });
+  }
+  projects.sort((a, b) => a.projectId - b.projectId);
+
+  const repeatedCount = groups.filter((g) => g.runs.length > 1).length;
+  const crossSessionCount = groups.filter((g) => g.runs.length > 1 && g.cross).length;
+  const overallStatus: AnalysisReport['overallStatus'] =
+    totalRuns === 0 ? 'empty' : repeatedCount > 0 ? 'has_repeats' : 'no_repeats';
+
+  return {
+    groups,
+    projects,
+    totalRuns,
+    sessionCount: uniqueSessionIds.size,
+    repeatedCount,
+    crossSessionCount,
+    duplicateCount,
+    joinMode: join,
+    overallStatus,
+  };
+}
+
+export function stripRawOutputsForUi(report: AnalysisReport): AnalysisReport {
+  const groups = report.groups.map((g) => {
+    const strippedRuns = g.runs.map((r) => ({ ...r, output: '' }));
+    const lastIdx = g.runs.indexOf(g.last);
+    const lastSuccessIdx = g.lastSuccessRun ? g.runs.indexOf(g.lastSuccessRun) : -1;
+
+    return {
+      ...g,
+      runs: strippedRuns,
+      last: lastIdx >= 0 ? strippedRuns[lastIdx]! : { ...g.last, output: '' },
+      lastSuccessRun:
+        lastSuccessIdx >= 0
+          ? strippedRuns[lastSuccessIdx]!
+          : g.lastSuccessRun
+            ? { ...g.lastSuccessRun, output: '' }
+            : null,
+      errorClusters: g.errorClusters.map((c) => ({
+        ...c,
+        agents: [...c.agents],
+        branches: [...c.branches],
+        preview: c.preview.slice(0, LIMITS.ERROR_PREVIEW_CHARS),
+      })),
+      branches: [...g.branches],
+      commits: [...g.commits],
+    };
+  });
+
+  return {
+    ...report,
+    groups,
+    projects: report.projects.map((p) => ({
+      ...p,
+      checks: p.checks.map((c) => ({ ...c })),
+    })),
+  };
+}

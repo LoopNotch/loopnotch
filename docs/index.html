@@ -1,0 +1,1703 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="en" data-theme="system">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LoopNotch · Continue development right where your AI agent left off</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke='%23504bd8' stroke-width='4.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22H9a6 6 0 0 1-4.2-10.2l6-6A6 6 0 0 1 21 9v3'/%3E%3Cpath d='M20 10h3a6 6 0 0 1 4.2 10.2l-6 6A6 6 0 0 1 11 23v-3'/%3E%3Cpath d='m10 22 12-12'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root,
+      [data-theme='light'] {
+        color-scheme: light;
+        --bg-canvas: #f7f8fa;
+        --bg-surface: #ffffff;
+        --bg-elevated: #f1f3f7;
+        --border: #e3e5eb;
+        --border-strong: #cbd5e1;
+
+        --ink-primary: #1b1e29;
+        --ink-secondary: #5a6273;
+
+        --accent: #504bd8;
+        --accent-hover: #413bbf;
+        --accent-tint: #eaeafe;
+        --accent-ink: #ffffff;
+        --accent-interactive: #504bd8;
+
+        --error-fg: #c5333c;
+        --error-bg: #fff0f0;
+        --error-border: #f5c6bd;
+
+        --warning-fg: #b45309;
+        --warning-bg: #fef6e7;
+        --warning-border: #f4d8a3;
+
+        --success-fg: #09805b;
+        --success-bg: #eaf7f1;
+        --success-border: #b5e4cd;
+
+        --neutral-fg: #5b6778;
+        --neutral-bg: #eff2f6;
+        --neutral-border: #dce2ea;
+
+        --code-bg: #141b24;
+        --code-fg: #e6edf5;
+        --code-border: #273241;
+
+        --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
+        --shadow-md: 0 10px 28px rgba(17, 24, 39, 0.07);
+
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 14px;
+
+        --font-sans:
+          Inter, 'Adwaita Sans', ui-sans-serif, system-ui, -apple-system,
+          BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        --font-mono:
+          'SFMono-Regular', 'Liberation Mono', ui-monospace, Menlo, Monaco, Consolas,
+          'Courier New', monospace;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root[data-theme='system'] {
+          color-scheme: dark;
+          --bg-canvas: #141519;
+          --bg-surface: #191a20;
+          --bg-elevated: #22242b;
+          --border: #30323b;
+          --border-strong: #444854;
+
+          --ink-primary: #eef2f7;
+          --ink-secondary: #a4a8ba;
+
+          --accent: #5853db;
+          --accent-hover: #6a65e7;
+          --accent-tint: #29294b;
+          --accent-ink: #ffffff;
+          --accent-interactive: #acaaff;
+
+          --error-fg: #ff8087;
+          --error-bg: #392127;
+          --error-border: #5c282c;
+
+          --warning-fg: #fbbf24;
+          --warning-bg: #2d2212;
+          --warning-border: #5c431b;
+
+          --success-fg: #34d399;
+          --success-bg: #102920;
+          --success-border: #1c4b39;
+
+          --neutral-fg: #94a3b8;
+          --neutral-bg: #1e2530;
+          --neutral-border: #2e3949;
+
+          --code-bg: #0b0f14;
+          --code-fg: #e6edf5;
+          --code-border: #252b36;
+
+          --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+          --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+        }
+      }
+
+      [data-theme='dark'] {
+        color-scheme: dark;
+        --bg-canvas: #141519;
+        --bg-surface: #191a20;
+        --bg-elevated: #22242b;
+        --border: #30323b;
+        --border-strong: #444854;
+
+        --ink-primary: #eef2f7;
+        --ink-secondary: #a4a8ba;
+
+        --accent: #5853db;
+        --accent-hover: #6a65e7;
+        --accent-tint: #29294b;
+        --accent-ink: #ffffff;
+        --accent-interactive: #acaaff;
+
+        --error-fg: #ff8087;
+        --error-bg: #392127;
+        --error-border: #5c282c;
+
+        --warning-fg: #fbbf24;
+        --warning-bg: #2d2212;
+        --warning-border: #5c431b;
+
+        --success-fg: #34d399;
+        --success-bg: #102920;
+        --success-border: #1c4b39;
+
+        --neutral-fg: #94a3b8;
+        --neutral-bg: #1e2530;
+        --neutral-border: #2e3949;
+
+        --code-bg: #0b0f14;
+        --code-fg: #e6edf5;
+        --code-border: #252b36;
+
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+        --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.38);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg-canvas);
+        color: var(--ink-primary);
+        font-family: var(--font-sans);
+        font-size: 15px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--accent-interactive);
+        text-decoration: none;
+      }
+
+      a:hover {
+        text-decoration: underline;
+      }
+
+      code,
+      pre {
+        font-family: var(--font-mono);
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1040px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      /* Top bar */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: var(--bg-surface);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .topbar-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 60px;
+        padding: 10px 0;
+        flex-wrap: wrap;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--ink-primary);
+        font-weight: 700;
+        font-size: 16px;
+        letter-spacing: -0.01em;
+        text-decoration: none;
+      }
+
+      .brand:hover {
+        text-decoration: none;
+      }
+
+      .brand svg {
+        color: var(--accent-interactive);
+        flex-shrink: 0;
+      }
+
+      .version-pill {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--accent-tint);
+        color: var(--accent-interactive);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        flex-wrap: wrap;
+      }
+
+      .nav-links a {
+        color: var(--ink-secondary);
+        font-size: 14px;
+        font-weight: 500;
+      }
+
+      .nav-links a:hover {
+        color: var(--ink-primary);
+        text-decoration: none;
+      }
+
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .segmented {
+        display: inline-flex;
+        align-items: center;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .seg-btn {
+        appearance: none;
+        border: 0;
+        background: transparent;
+        color: var(--ink-secondary);
+        font-family: var(--font-sans);
+        font-size: 12.5px;
+        font-weight: 600;
+        padding: 5px 9px;
+        border-radius: 4px;
+        cursor: pointer;
+        line-height: 1.2;
+      }
+
+      .seg-btn:hover {
+        color: var(--ink-primary);
+      }
+
+      .seg-btn[aria-pressed='true'],
+      .seg-btn[aria-selected='true'] {
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .seg-btn:focus-visible,
+      .btn:focus-visible,
+      .copy-btn:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--accent-interactive);
+        outline-offset: 2px;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 56px 0 42px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .trust-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-surface);
+        color: var(--ink-secondary);
+        font-size: 13px;
+        font-weight: 500;
+        margin-bottom: 20px;
+      }
+
+      .trust-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--success-fg);
+        flex-shrink: 0;
+      }
+
+      .hero h1 {
+        margin: 0 0 16px;
+        font-size: clamp(28px, 4.2vw, 42px);
+        line-height: 1.15;
+        letter-spacing: -0.025em;
+        max-width: 22ch;
+      }
+
+      .hero-sub {
+        margin: 0 0 28px;
+        font-size: 17px;
+        line-height: 1.55;
+        color: var(--ink-secondary);
+        max-width: 66ch;
+      }
+
+      .hero-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 20px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 11px 18px;
+        border-radius: var(--radius-md);
+        font-family: var(--font-sans);
+        font-size: 14.5px;
+        font-weight: 600;
+        border: 1px solid transparent;
+        cursor: pointer;
+        text-decoration: none;
+        line-height: 1.25;
+      }
+
+      .btn:hover {
+        text-decoration: none;
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: var(--accent-ink);
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+      }
+
+      .btn-secondary {
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        border-color: var(--border-strong);
+      }
+
+      .btn-secondary:hover {
+        background: var(--bg-elevated);
+      }
+
+      .sha-tip {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 14px 16px;
+        border-radius: var(--radius-md);
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        max-width: 720px;
+        min-width: 0;
+      }
+
+      .sha-tip-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink-primary);
+      }
+
+      .sha-tip-desc {
+        margin: 0;
+        font-size: 13px;
+        color: var(--ink-secondary);
+      }
+
+      .sha-cmd {
+        display: block;
+        max-width: 100%;
+        min-width: 0;
+        padding: 8px 11px;
+        border-radius: var(--radius-sm);
+        background: var(--code-bg);
+        color: var(--code-fg);
+        border: 1px solid var(--code-border);
+        font-size: 12.5px;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      /* Sections */
+      .section {
+        padding: 44px 0;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .section:last-of-type {
+        border-bottom: 0;
+      }
+
+      .section-head {
+        margin-bottom: 22px;
+      }
+
+      .section-head h2 {
+        margin: 0 0 6px;
+        font-size: 23px;
+        letter-spacing: -0.015em;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--ink-secondary);
+        max-width: 68ch;
+      }
+
+      .card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 20px;
+        box-shadow: var(--shadow-sm);
+        min-width: 0;
+      }
+
+      /* Demo grid */
+      .demo-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+
+      .card-title-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 14px;
+        flex-wrap: wrap;
+      }
+
+      .card-title-row h3 {
+        margin: 0;
+        font-size: 16px;
+      }
+
+      .meta-chip {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        color: var(--ink-secondary);
+        border: 1px solid var(--border);
+      }
+
+      .table-wrap {
+        width: 100%;
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13.5px;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 10px 10px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: middle;
+      }
+
+      th {
+        font-size: 12px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: var(--ink-secondary);
+      }
+
+      tbody tr:last-child td {
+        border-bottom: 0;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid transparent;
+        white-space: nowrap;
+      }
+
+      .pill-ok {
+        color: var(--success-fg);
+        background: var(--success-bg);
+        border-color: var(--success-border);
+      }
+
+      .pill-err {
+        color: var(--error-fg);
+        background: var(--error-bg);
+        border-color: var(--error-border);
+      }
+
+      .pill-warn {
+        color: var(--warning-fg);
+        background: var(--warning-bg);
+        border-color: var(--warning-border);
+      }
+
+      .pill-neutral {
+        color: var(--neutral-fg);
+        background: var(--neutral-bg);
+        border-color: var(--neutral-border);
+      }
+
+      .caveat-box {
+        margin-top: 14px;
+        padding: 11px 13px;
+        border-radius: var(--radius-md);
+        background: var(--warning-bg);
+        border: 1px solid var(--warning-border);
+        color: var(--ink-primary);
+        font-size: 13px;
+      }
+
+      .handoff-box {
+        padding: 14px;
+        border-radius: var(--radius-md);
+        background: var(--bg-elevated);
+        border: 1px solid var(--border);
+        font-size: 14px;
+        line-height: 1.55;
+        margin: 0 0 14px;
+      }
+
+      .handoff-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .handoff-note {
+        font-size: 12.5px;
+        color: var(--ink-secondary);
+      }
+
+      .copy-btn {
+        appearance: none;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-surface);
+        color: var(--ink-primary);
+        font-family: var(--font-sans);
+        font-size: 12.5px;
+        font-weight: 600;
+        padding: 6px 11px;
+        border-radius: var(--radius-sm);
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+
+      .copy-btn:hover {
+        background: var(--bg-elevated);
+      }
+
+      .sr-copy-fallback {
+        position: fixed;
+        left: -9999px;
+        top: 0;
+        opacity: 0;
+      }
+
+      /* Log locations */
+      .os-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+      }
+
+      .agent-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .agent-card {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .agent-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .agent-id {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 15.5px;
+      }
+
+      .agent-note {
+        margin: 0;
+        font-size: 13px;
+        color: var(--ink-secondary);
+      }
+
+      .path-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .path-code {
+        flex: 1;
+        min-width: 0;
+        max-width: 100%;
+        padding: 9px 11px;
+        border-radius: var(--radius-sm);
+        background: var(--code-bg);
+        color: var(--code-fg);
+        border: 1px solid var(--code-border);
+        font-size: 12.5px;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      /* Privacy & Limitations */
+      .two-col {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      .clean-list {
+        margin: 0;
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        font-size: 14px;
+      }
+
+      .clean-list li strong {
+        color: var(--ink-primary);
+      }
+
+      .card h3 {
+        margin: 0 0 12px;
+        font-size: 16.5px;
+      }
+
+      /* Feedback */
+      .feedback-banner {
+        padding: 12px 14px;
+        border-radius: var(--radius-md);
+        background: var(--error-bg);
+        border: 1px solid var(--error-border);
+        color: var(--ink-primary);
+        font-size: 13.5px;
+        font-weight: 500;
+        margin-bottom: 16px;
+      }
+
+      .question-list {
+        margin: 0 0 16px;
+        padding-left: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 14px;
+      }
+
+      .feedback-actions {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .feedback-hint {
+        margin: 12px 0 0;
+        font-size: 12.5px;
+        color: var(--ink-secondary);
+      }
+
+      /* Footer */
+      footer {
+        padding: 26px 0 40px;
+        border-top: 1px solid var(--border);
+        color: var(--ink-secondary);
+        font-size: 13px;
+      }
+
+      .footer-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+
+      @media (max-width: 860px) {
+        .demo-grid,
+        .agent-grid,
+        .two-col {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+
+      @media (max-width: 600px) {
+        .hero {
+          padding: 36px 0 32px;
+        }
+
+        .section {
+          padding: 32px 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top">
+          <svg
+            aria-hidden="true"
+            width="28"
+            height="28"
+            viewBox="0 0 32 32"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="4.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M12 22H9a6 6 0 0 1-4.2-10.2l6-6A6 6 0 0 1 21 9v3" />
+            <path d="M20 10h3a6 6 0 0 1 4.2 10.2l-6 6A6 6 0 0 1 11 23v-3" />
+            <path d="m10 22 12-12" />
+          </svg>
+          <span>LoopNotch</span>
+          <span class="version-pill">0.3.1</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Section navigation">
+          <a href="#demo" data-i18n="navDemo">Demo</a>
+          <a href="#logs" data-i18n="navLogs">Log Locations</a>
+          <a href="#privacy" data-i18n="navPrivacy">Privacy</a>
+          <a href="#feedback" data-i18n="navFeedback">Feedback</a>
+        </nav>
+
+        <div class="controls">
+          <div class="segmented" role="group" aria-label="Language">
+            <button type="button" class="seg-btn" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" class="seg-btn" data-lang="ru" aria-pressed="false">RU</button>
+          </div>
+          <div class="segmented" role="group" aria-label="Theme">
+            <button
+              type="button"
+              class="seg-btn"
+              data-theme-choice="system"
+              aria-pressed="true"
+              data-i18n="themeSystem"
+            >
+              System
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-theme-choice="dark"
+              aria-pressed="false"
+              data-i18n="themeDark"
+            >
+              Dark
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-theme-choice="light"
+              aria-pressed="false"
+              data-i18n="themeLight"
+            >
+              Light
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container">
+          <div class="trust-badge">
+            <span class="trust-dot" aria-hidden="true"></span>
+            <span data-i18n="trustBadge">100% local · single HTML file · no server or AI API</span>
+          </div>
+
+          <h1 data-i18n="heroTitle">Continue development right where your AI agent left off.</h1>
+          <p class="hero-sub" data-i18n="heroSubtitle">
+            LoopNotch analyzes local logs from Codex, Claude Code, OpenCode, and Antigravity,
+            detects repeated errors, evaluates check freshness, and prepares safe context for your
+            next agent.
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="../LoopNotch.html" download="LoopNotch.html">
+              <span data-i18n="downloadPrimary">Download LoopNotch.html</span>
+            </a>
+            <a id="releases-link" class="btn btn-secondary" href="#verify-sha256">
+              <span data-i18n="releasesLink">GitHub Releases &amp; SHA-256</span>
+            </a>
+          </div>
+
+          <div class="sha-tip" id="verify-sha256">
+            <div class="sha-tip-title" data-i18n="shaTitle">
+              SHA-256 verification (against SHA256SUMS.txt)
+            </div>
+            <p class="sha-tip-desc" data-i18n="shaDesc">
+              When hosted on GitHub Releases, download LoopNotch.html and SHA256SUMS.txt together,
+              or verify the local file directly before opening it in your browser:
+            </p>
+            <code class="sha-cmd">sha256sum LoopNotch.html   # Linux · macOS: shasum -a 256 LoopNotch.html · Windows: Get-FileHash LoopNotch.html</code>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="demo">
+        <div class="container">
+          <div class="section-head">
+            <h2 data-i18n="demoTitle">Real-scenario preview</h2>
+            <p data-i18n="demoSubtitle">
+              Instead of guessing from memory after switching branches or sessions, see which checks
+              passed on the current code version, which passed on another branch, and copy a
+              secret-free handoff.
+            </p>
+          </div>
+
+          <div class="demo-grid">
+            <div class="card">
+              <div class="card-title-row">
+                <h3 data-i18n="freshnessCardTitle">Check Freshness</h3>
+                <span class="meta-chip" data-i18n="freshnessCardMeta">4 canonical states</span>
+              </div>
+
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th data-i18n="colCheck">Check</th>
+                      <th data-i18n="colResult">Last result</th>
+                      <th data-i18n="colFreshness">Freshness</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td data-i18n="checkAuth">Auth tests</td>
+                      <td><span class="pill pill-ok" data-i18n="statusPassed">Passed</span></td>
+                      <td>
+                        <span class="pill pill-neutral" data-i18n="freshUnknown">
+                          Code version unknown
+                        </span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td data-i18n="checkBuild">App build</td>
+                      <td><span class="pill pill-ok" data-i18n="statusPassed">Passed</span></td>
+                      <td>
+                        <span class="pill pill-warn" data-i18n="freshBranch">Different branch</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td data-i18n="checkTypecheck">Typecheck</td>
+                      <td><span class="pill pill-err" data-i18n="statusError">Error</span></td>
+                      <td>
+                        <span class="pill pill-err" data-i18n="freshAttention">Needs attention</span>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td data-i18n="checkPayment">Payment tests</td>
+                      <td><span class="pill pill-ok" data-i18n="statusPassed">Passed</span></td>
+                      <td>
+                        <span class="pill pill-ok" data-i18n="freshMatches">
+                          Matches known code version
+                        </span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="caveat-box" data-i18n="uncommittedCaveat">
+                Caveat: even a matching commit does not guarantee identical project state because
+                uncommitted changes may exist.
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title-row">
+                <h3 data-i18n="handoffCardTitle">Secret-free handoff</h3>
+                <span class="meta-chip" data-i18n="handoffCardMeta">No raw logs or paths</span>
+              </div>
+
+              <p class="handoff-box" id="handoff-example-text" data-i18n="handoffExample">
+                Auth check failed with the same error 3 times. The subsequent passing run in
+                Antigravity happened on a different branch. The fix is not confirmed for the branch
+                where the error occurred. Before re-running, confirm the target branch and current
+                code version, then re-run only Auth check if needed.
+              </p>
+
+              <div class="handoff-actions">
+                <span class="handoff-note" data-i18n="handoffScannerNote">
+                  Checked locally for secrets before copy.
+                </span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy-target="handoff-example-text"
+                  data-i18n="copyBtn"
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="logs">
+        <div class="container">
+          <div class="section-head">
+            <h2 data-i18n="logsTitle">Where to find local logs</h2>
+            <p data-i18n="logsSubtitle">
+              LoopNotch never auto-scans your filesystem. Pick the session files you want to inspect
+              from these default locations.
+            </p>
+          </div>
+
+          <div class="os-bar">
+            <div class="segmented" role="tablist" aria-label="Operating system">
+              <button
+                type="button"
+                class="seg-btn"
+                role="tab"
+                data-os="macos"
+                aria-selected="true"
+              >
+                macOS
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                role="tab"
+                data-os="linux"
+                aria-selected="false"
+              >
+                Linux
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                role="tab"
+                data-os="windows"
+                aria-selected="false"
+              >
+                Windows
+              </button>
+            </div>
+            <span class="meta-chip" data-i18n="logsNote">Up to 40 files · 32 MiB/file · 96 MiB total</span>
+          </div>
+
+          <div class="agent-grid">
+            <article class="card agent-card">
+              <div class="agent-head">
+                <div class="agent-id">
+                  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none">
+                    <rect x="1" y="1" width="22" height="22" rx="6" fill="#2879e9" />
+                    <path
+                      d="m6 8 4 4-4 4m6 0h5"
+                      stroke="#ffffff"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Codex</span>
+                </div>
+                <span class="meta-chip">JSONL</span>
+              </div>
+              <p class="agent-note" data-i18n="codexNote">
+                Or inside $CODEX_HOME/sessions when a custom home directory is set.
+              </p>
+              <div class="path-row">
+                <code class="path-code" id="path-codex">~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl</code>
+                <button type="button" class="copy-btn" data-copy-target="path-codex" data-i18n="copyBtn">
+                  Copy
+                </button>
+              </div>
+            </article>
+
+            <article class="card agent-card">
+              <div class="agent-head">
+                <div class="agent-id">
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    fill="none"
+                    stroke="#d8744c"
+                    stroke-width="2.6"
+                    stroke-linecap="round"
+                  >
+                    <path d="M12 2v20" transform="rotate(6 12 12)" />
+                    <path d="M12 2v20" transform="rotate(36 12 12)" />
+                    <path d="M12 2v20" transform="rotate(66 12 12)" />
+                    <path d="M12 2v20" transform="rotate(96 12 12)" />
+                    <path d="M12 2v20" transform="rotate(126 12 12)" />
+                    <path d="M12 2v20" transform="rotate(156 12 12)" />
+                  </svg>
+                  <span>Claude Code</span>
+                </div>
+                <span class="meta-chip">JSONL</span>
+              </div>
+              <p class="agent-note" data-i18n="claudeNote">
+                Per-project session transcripts with Bash calls and gitBranch metadata.
+              </p>
+              <div class="path-row">
+                <code class="path-code" id="path-claude">~/.claude/projects/&lt;project&gt;/*.jsonl</code>
+                <button type="button" class="copy-btn" data-copy-target="path-claude" data-i18n="copyBtn">
+                  Copy
+                </button>
+              </div>
+            </article>
+
+            <article class="card agent-card">
+              <div class="agent-head">
+                <div class="agent-id">
+                  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill-rule="evenodd"
+                      fill="currentColor"
+                      d="M2 2h20v20H2zM7 6v12h10V6z"
+                    />
+                  </svg>
+                  <span>OpenCode</span>
+                </div>
+                <span class="meta-chip">JSON export</span>
+              </div>
+              <p class="agent-note" data-i18n="opencodeNote">
+                Export the session JSON via CLI on macOS, Linux, or Windows:
+              </p>
+              <div class="path-row">
+                <code class="path-code" id="path-opencode">opencode export &lt;sessionID&gt; &gt; session.json</code>
+                <button type="button" class="copy-btn" data-copy-target="path-opencode" data-i18n="copyBtn">
+                  Copy
+                </button>
+              </div>
+            </article>
+
+            <article class="card agent-card">
+              <div class="agent-head">
+                <div class="agent-id">
+                  <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none">
+                    <path
+                      d="M2 19Q7 19 10 7Q12 1 14 7Q17 19 22 19"
+                      stroke="#8281fb"
+                      stroke-width="3.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span>Antigravity</span>
+                </div>
+                <span class="meta-chip" data-i18n="experimentalChip">Experimental · JSONL</span>
+              </div>
+              <p class="agent-note" data-i18n="antigravityNote">
+                Prefer transcript_full.jsonl; compact transcript.jsonl works as a fallback.
+              </p>
+              <div class="path-row">
+                <code class="path-code" id="path-antigravity">~/.gemini/antigravity/brain/&lt;conversation-id&gt;/.system_generated/logs/transcript_full.jsonl</code>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  data-copy-target="path-antigravity"
+                  data-i18n="copyBtn"
+                >
+                  Copy
+                </button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="privacy">
+        <div class="container">
+          <div class="section-head">
+            <h2 data-i18n="privacyTitle">Privacy &amp; honest limitations</h2>
+            <p data-i18n="privacySubtitle">
+              Built for real repositories without uploading logs or overclaiming what logs can prove.
+            </p>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <h3 data-i18n="privacyCardTitle">Local-first architecture</h3>
+              <ul class="clean-list">
+                <li data-i18n="privRam">
+                  All parsing, deduplication, and handoff generation stay strictly inside browser tab
+                  RAM.
+                </li>
+                <li data-i18n="privCsp">
+                  Built LoopNotch.html enforces connect-src 'none' and a SHA-256 Content Security
+                  Policy without 'unsafe-inline'.
+                </li>
+                <li data-i18n="privStorage">
+                  No localStorage, sessionStorage, IndexedDB, cookies, telemetry, or external font/CDN
+                  fetches.
+                </li>
+                <li data-i18n="privSafeDefaults">
+                  Handoffs omit raw commands, arguments, paths, filenames, session IDs, and error text
+                  by default.
+                </li>
+              </ul>
+            </div>
+
+            <div class="card">
+              <h3 data-i18n="limitsCardTitle">Honest limitations</h3>
+              <ul class="clean-list">
+                <li data-i18n="limitShell">
+                  Shell-only visibility: file edits, code reads, and non-shell tool calls are outside
+                  the report.
+                </li>
+                <li data-i18n="limitUncommitted">
+                  Uncommitted changes caveat: even a matching commit does not guarantee identical
+                  project state if local files were modified.
+                </li>
+                <li data-i18n="limitScanner">
+                  Heuristic secret scanner lowers accidental leak risk before copying, but does not
+                  guarantee anonymity of arbitrary manual edits.
+                </li>
+                <li data-i18n="limitCaps">
+                  Per-batch caps: up to 40 files, 32 MiB per file, and 96 MiB total.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="feedback">
+        <div class="container">
+          <div class="section-head">
+            <h2 data-i18n="feedbackTitle">Feedback &amp; bug reports</h2>
+            <p data-i18n="feedbackSubtitle">
+              Share what changed in your workflow using the Feedback or Bug report GitHub Issue
+              templates.
+            </p>
+          </div>
+
+          <div class="card">
+            <div class="feedback-banner" data-i18n="feedbackWarning">
+              Never attach or paste raw session logs, proprietary code, screenshots with secrets,
+              private paths, or internal branch names.
+            </div>
+
+            <ol class="question-list" id="feedback-questions">
+              <li data-i18n="q1">
+                Which tools did you use (Codex, Claude Code, OpenCode, Antigravity) and did the
+                files load cleanly?
+              </li>
+              <li data-i18n="q2">
+                Did the report surface a real repeated error, cross-branch check, or helpful stop,
+                and did the facts match your log?
+              </li>
+              <li data-i18n="q3">What next action changed after reading the report?</li>
+              <li data-i18n="q4">
+                If anything got in the way or felt confusing — what was it?
+              </li>
+            </ol>
+
+            <div class="feedback-actions">
+              <a id="issue-feedback-link" class="btn btn-primary" href="#feedback-guide">
+                <span data-i18n="btnFeedbackTemplate">Open Feedback template</span>
+              </a>
+              <a id="issue-bug-link" class="btn btn-secondary" href="#feedback-guide">
+                <span data-i18n="btnBugTemplate">Open Bug report template</span>
+              </a>
+              <button
+                type="button"
+                class="copy-btn"
+                id="copy-questions-btn"
+                data-i18n="copyQuestionsBtn"
+              >
+                Copy 4 questions
+              </button>
+            </div>
+
+            <p class="feedback-hint" id="feedback-guide" data-i18n="feedbackGuide">
+              When hosted on GitHub Pages, the buttons above open the Feedback and Bug report issue
+              forms directly. Locally via file://, copy the 4 questions or use
+              .github/ISSUE_TEMPLATE/feedback.yml and bug_report.yml in the repository.
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-inner">
+        <span data-i18n="footerLeft">LoopNotch 0.3.1 · Self-contained documentation page</span>
+        <span data-i18n="footerRight">Zero external fonts, CDNs, or analytics</span>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        var DICT = {
+          en: {
+            pageTitle: 'LoopNotch · Continue development right where your AI agent left off',
+            navDemo: 'Demo',
+            navLogs: 'Log Locations',
+            navPrivacy: 'Privacy',
+            navFeedback: 'Feedback',
+            themeSystem: 'System',
+            themeDark: 'Dark',
+            themeLight: 'Light',
+            trustBadge: '100% local · single HTML file · no server or AI API',
+            heroTitle: 'Continue development right where your AI agent left off.',
+            heroSubtitle:
+              'LoopNotch analyzes local logs from Codex, Claude Code, OpenCode, and Antigravity, detects repeated errors, evaluates check freshness, and prepares safe context for your next agent.',
+            downloadPrimary: 'Download LoopNotch.html',
+            releasesLink: 'GitHub Releases & SHA-256',
+            releasesLinkHosted: 'GitHub Releases',
+            shaTitle: 'SHA-256 verification (against SHA256SUMS.txt)',
+            shaDesc:
+              'When hosted on GitHub Releases, download LoopNotch.html and SHA256SUMS.txt together, or verify the local file directly before opening it in your browser:',
+            demoTitle: 'Real-scenario preview',
+            demoSubtitle:
+              'Instead of guessing from memory after switching branches or sessions, see which checks passed on the current code version, which passed on another branch, and copy a secret-free handoff.',
+            freshnessCardTitle: 'Check Freshness',
+            freshnessCardMeta: '4 canonical states',
+            colCheck: 'Check',
+            colResult: 'Last result',
+            colFreshness: 'Freshness',
+            checkAuth: 'Auth tests',
+            checkBuild: 'App build',
+            checkTypecheck: 'Typecheck',
+            checkPayment: 'Payment tests',
+            statusPassed: 'Passed',
+            statusError: 'Error',
+            freshUnknown: 'Code version unknown',
+            freshBranch: 'Different branch',
+            freshAttention: 'Needs attention',
+            freshMatches: 'Matches known code version',
+            uncommittedCaveat:
+              'Caveat: even a matching commit does not guarantee identical project state because uncommitted changes may exist.',
+            handoffCardTitle: 'Secret-free handoff',
+            handoffCardMeta: 'No raw logs or paths',
+            handoffExample:
+              'Auth check failed with the same error 3 times. The subsequent passing run in Antigravity happened on a different branch. The fix is not confirmed for the branch where the error occurred. Before re-running, confirm the target branch and current code version, then re-run only Auth check if needed.',
+            handoffScannerNote: 'Checked locally for secrets before copy.',
+            copyBtn: 'Copy',
+            copiedBtn: 'Copied',
+            logsTitle: 'Where to find local logs',
+            logsSubtitle:
+              'LoopNotch never auto-scans your filesystem. Pick the session files you want to inspect from these default locations.',
+            logsNote: 'Up to 40 files · 32 MiB/file · 96 MiB total',
+            codexNote: 'Or inside $CODEX_HOME/sessions when a custom home directory is set.',
+            codexNoteWin: 'Or inside %CODEX_HOME%\\sessions when a custom home directory is set.',
+            claudeNote: 'Per-project session transcripts with Bash calls and gitBranch metadata.',
+            opencodeNote: 'Export the session JSON via CLI on macOS, Linux, or Windows:',
+            experimentalChip: 'Experimental · JSONL',
+            antigravityNote:
+              'Prefer transcript_full.jsonl; compact transcript.jsonl works as a fallback.',
+            privacyTitle: 'Privacy & honest limitations',
+            privacySubtitle:
+              'Built for real repositories without uploading logs or overclaiming what logs can prove.',
+            privacyCardTitle: 'Local-first architecture',
+            privRam:
+              'All parsing, deduplication, and handoff generation stay strictly inside browser tab RAM.',
+            privCsp:
+              "Built LoopNotch.html enforces connect-src 'none' and a SHA-256 Content Security Policy without 'unsafe-inline'.",
+            privStorage:
+              'No localStorage, sessionStorage, IndexedDB, cookies, telemetry, or external font/CDN fetches.',
+            privSafeDefaults:
+              'Handoffs omit raw commands, arguments, paths, filenames, session IDs, and error text by default.',
+            limitsCardTitle: 'Honest limitations',
+            limitShell:
+              'Shell-only visibility: file edits, code reads, and non-shell tool calls are outside the report.',
+            limitUncommitted:
+              'Uncommitted changes caveat: even a matching commit does not guarantee identical project state if local files were modified.',
+            limitScanner:
+              'Heuristic secret scanner lowers accidental leak risk before copying, but does not guarantee anonymity of arbitrary manual edits.',
+            limitCaps: 'Per-batch caps: up to 40 files, 32 MiB per file, and 96 MiB total.',
+            feedbackTitle: 'Feedback & bug reports',
+            feedbackSubtitle:
+              'Share what changed in your workflow using the Feedback or Bug report GitHub Issue templates.',
+            feedbackWarning:
+              'Never attach or paste raw session logs, proprietary code, screenshots with secrets, private paths, or internal branch names.',
+            q1: 'Which tools did you use (Codex, Claude Code, OpenCode, Antigravity) and did the files load cleanly?',
+            q2: 'Did the report surface a real repeated error, cross-branch check, or helpful stop, and did the facts match your log?',
+            q3: 'What next action changed after reading the report?',
+            q4: 'If anything got in the way or felt confusing — what was it?',
+            btnFeedbackTemplate: 'Open Feedback template',
+            btnBugTemplate: 'Open Bug report template',
+            copyQuestionsBtn: 'Copy 4 questions',
+            feedbackGuide:
+              'When hosted on GitHub Pages, the buttons above open the Feedback and Bug report issue forms directly. Locally via file://, copy the 4 questions or use .github/ISSUE_TEMPLATE/feedback.yml and bug_report.yml in the repository.',
+            footerLeft: 'LoopNotch 0.3.1 · Self-contained documentation page',
+            footerRight: 'Zero external fonts, CDNs, or analytics',
+          },
+          ru: {
+            pageTitle: 'LoopNotch · Продолжайте разработку с того места, где остановился ваш ИИ-агент',
+            navDemo: 'Демо',
+            navLogs: 'Где журналы',
+            navPrivacy: 'Приватность',
+            navFeedback: 'Обратная связь',
+            themeSystem: 'Система',
+            themeDark: 'Тёмная',
+            themeLight: 'Светлая',
+            trustBadge: '100% локально · один HTML-файл · без сервера и AI API',
+            heroTitle: 'Продолжайте разработку с того места, где остановился ваш ИИ-агент.',
+            heroSubtitle:
+              'LoopNotch анализирует локальные журналы Codex, Claude Code, OpenCode и Antigravity, находит повторяющиеся ошибки, показывает результаты проверок и подготавливает контекст для следующего агента.',
+            downloadPrimary: 'Скачать LoopNotch.html',
+            releasesLink: 'GitHub Releases и SHA-256',
+            releasesLinkHosted: 'GitHub Releases',
+            shaTitle: 'Проверка контрольной суммы SHA-256 (по SHA256SUMS.txt)',
+            shaDesc:
+              'При скачивании с GitHub Releases сверяйте LoopNotch.html с SHA256SUMS.txt или проверьте локальный файл перед открытием в браузере:',
+            demoTitle: 'Пример из реального сценария',
+            demoSubtitle:
+              'Вместо догадок после смены ветки или сессии сразу видно, какие проверки прошли на актуальной версии кода, какие на другой ветке, и можно скопировать сводку без секретов.',
+            freshnessCardTitle: 'Актуальность проверок',
+            freshnessCardMeta: '4 базовых состояния',
+            colCheck: 'Проверка',
+            colResult: 'Итог',
+            colFreshness: 'Актуальность',
+            checkAuth: 'Тесты авторизации',
+            checkBuild: 'Сборка приложения',
+            checkTypecheck: 'Проверка типов',
+            checkPayment: 'Тесты оплаты',
+            statusPassed: 'Успешно',
+            statusError: 'Ошибка',
+            freshUnknown: 'Версия кода неизвестна',
+            freshBranch: 'Другая ветка',
+            freshAttention: 'Требует внимания',
+            freshMatches: 'Совпадает известная версия кода',
+            uncommittedCaveat:
+              'Оговорка: даже совпадение коммита не гарантирует идентичное состояние проекта, так как в рабочей копии могут быть незакоммиченные изменения.',
+            handoffCardTitle: 'Сводка без секретов',
+            handoffCardMeta: 'Без сырых логов и путей',
+            handoffExample:
+              'Проверка авторизации завершилась одинаковой ошибкой трижды. Последующий успешный запуск в Antigravity выполнен на другой ветке. Для ветки, на которой произошла ошибка, исправление не подтверждено. Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только проверку «Проверка авторизации» (команда 1).',
+            handoffScannerNote: 'Перед копированием проверяется локально на вероятные секреты.',
+            copyBtn: 'Копировать',
+            copiedBtn: 'Скопировано',
+            logsTitle: 'Где искать локальные журналы',
+            logsSubtitle:
+              'LoopNotch не сканирует диск автоматически. Выберите нужные файлы сессий вручную из этих путей по умолчанию.',
+            logsNote: 'До 40 файлов · до 32 МиБ/файл · до 96 МиБ всего',
+            codexNote: 'Либо внутри $CODEX_HOME/sessions, если задан нестандартный каталог.',
+            codexNoteWin: 'Либо внутри %CODEX_HOME%\\sessions, если задан нестандартный каталог.',
+            claudeNote: 'Транскрипты сессий по проектам с вызовами Bash и метаданными gitBranch.',
+            opencodeNote: 'Экспортируйте JSON сессии через CLI на macOS, Linux или Windows:',
+            experimentalChip: 'Экспериментально · JSONL',
+            antigravityNote:
+              'Предпочтительнее transcript_full.jsonl; краткий transcript.jsonl используется как запасной вариант.',
+            privacyTitle: 'Приватность и честные ограничения',
+            privacySubtitle:
+              'Сделано для реальных рабочих репозиториев: без загрузки логов и без преувеличения того, что журналы способны доказать.',
+            privacyCardTitle: 'Локальная архитектура',
+            privRam:
+              'Весь разбор, дедупликация и генерация сводок выполняются только в памяти вкладки браузера.',
+            privCsp:
+              "Собранный LoopNotch.html задаёт connect-src 'none' и строгий SHA-256 CSP без 'unsafe-inline'.",
+            privStorage:
+              'Без localStorage, sessionStorage, IndexedDB, cookie, телеметрии, внешних шрифтов и CDN.',
+            privSafeDefaults:
+              'Сводки по умолчанию не содержат сырых команд, аргументов, путей, имён файлов, ID сессий и текста ошибок.',
+            limitsCardTitle: 'Честные ограничения',
+            limitShell:
+              'Видимость только shell-команд: правки файлов, чтения кода и прочие вызовы инструментов в отчёт не попадают.',
+            limitUncommitted:
+              'Оговорка о незакоммиченных изменениях: даже при совпадении коммита локальные правки могут сделать прошлую проверку устаревшей.',
+            limitScanner:
+              'Эвристический сканер секретов снижает риск утечки перед копированием, но не гарантирует анонимность произвольно отредактированного текста.',
+            limitCaps: 'Ограничения на один набор: до 40 файлов, до 32 МиБ на файл и до 96 МиБ суммарно.',
+            feedbackTitle: 'Обратная связь и сообщения об ошибках',
+            feedbackSubtitle:
+              'Расскажите, что изменилось в работе, через шаблоны Feedback или Bug report в GitHub Issues.',
+            feedbackWarning:
+              'Никогда не прикладывайте сырые журналы сессий, фрагменты рабочего кода, скриншоты с секретами, приватные пути или внутренние имена веток.',
+            q1: 'Какие инструменты вы использовали (Codex, Claude Code, OpenCode, Antigravity) и удалось ли загрузить файлы?',
+            q2: 'Показал ли отчёт реальный повтор, проверку с другой ветки или полезную остановку, и совпали ли факты с журналом?',
+            q3: 'Какое ваше следующее действие изменилось после просмотра отчёта?',
+            q4: 'Если что-то помешало или показалось непонятным — что именно?',
+            btnFeedbackTemplate: 'Открыть шаблон Feedback',
+            btnBugTemplate: 'Открыть шаблон Bug report',
+            copyQuestionsBtn: 'Скопировать 4 вопроса',
+            feedbackGuide:
+              'При публикации на GitHub Pages кнопки выше открывают формы Feedback и Bug report напрямую. Локально через file:// скопируйте 4 вопроса или используйте файлы .github/ISSUE_TEMPLATE/feedback.yml и bug_report.yml в репозитории.',
+            footerLeft: 'LoopNotch 0.3.1 · Автономная страница документации',
+            footerRight: 'Без внешних шрифтов, CDN и аналитики',
+          },
+        };
+
+        var OS_PATHS = {
+          macos: {
+            codex: '~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl',
+            claude: '~/.claude/projects/<project>/*.jsonl',
+            opencode: 'opencode export <sessionID> > session.json',
+            antigravity:
+              '~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl',
+          },
+          linux: {
+            codex: '~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl',
+            claude: '~/.claude/projects/<project>/*.jsonl',
+            opencode: 'opencode export <sessionID> > session.json',
+            antigravity:
+              '~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl',
+          },
+          windows: {
+            codex: '%USERPROFILE%\\.codex\\sessions\\YYYY\\MM\\DD\\rollout-*.jsonl',
+            claude: '%USERPROFILE%\\.claude\\projects\\<project>\\*.jsonl',
+            opencode: 'opencode export <sessionID> > session.json',
+            antigravity:
+              '%USERPROFILE%\\.gemini\\antigravity\\brain\\<conversation-id>\\.system_generated\\logs\\transcript_full.jsonl',
+          },
+        };
+
+        var state = {
+          lang: (navigator.language || '').toLowerCase().indexOf('ru') === 0 ? 'ru' : 'en',
+          theme: 'system',
+          os: /win/i.test(navigator.platform || navigator.userAgent || '')
+            ? 'windows'
+            : /linux/i.test(navigator.platform || navigator.userAgent || '')
+              ? 'linux'
+              : 'macos',
+        };
+
+        function detectGitHubRepo() {
+          var host = (window.location.hostname || '').toLowerCase();
+          if (!/\.github\.io$/.test(host)) return null;
+          var owner = host.slice(0, host.length - '.github.io'.length);
+          var parts = (window.location.pathname || '/').split('/').filter(Boolean);
+          var repo = parts.length > 0 ? parts[0] : owner + '.github.io';
+          return 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo);
+        }
+
+        var githubBase = detectGitHubRepo();
+        if (githubBase) {
+          var primary = document.querySelector('a[download="LoopNotch.html"]');
+          if (primary) primary.href = githubBase + '/releases/download/v0.3.1/LoopNotch.html';
+          var relLink = document.getElementById('releases-link');
+          if (relLink) {
+            relLink.setAttribute('href', githubBase + '/releases');
+            relLink.setAttribute('target', '_blank');
+            relLink.setAttribute('rel', 'noopener noreferrer');
+            var relSpan = relLink.querySelector('[data-i18n]');
+            if (relSpan) relSpan.setAttribute('data-i18n', 'releasesLinkHosted');
+          }
+          var fbLink = document.getElementById('issue-feedback-link');
+          if (fbLink) {
+            fbLink.setAttribute('href', githubBase + '/issues/new?template=feedback.yml');
+            fbLink.setAttribute('target', '_blank');
+            fbLink.setAttribute('rel', 'noopener noreferrer');
+          }
+          var bugLink = document.getElementById('issue-bug-link');
+          if (bugLink) {
+            bugLink.setAttribute('href', githubBase + '/issues/new?template=bug_report.yml');
+            bugLink.setAttribute('target', '_blank');
+            bugLink.setAttribute('rel', 'noopener noreferrer');
+          }
+        }
+
+        function applyLang() {
+          var dict = DICT[state.lang] || DICT.en;
+          document.documentElement.setAttribute('lang', state.lang);
+          document.title = dict.pageTitle;
+
+          var nodes = document.querySelectorAll('[data-i18n]');
+          for (var i = 0; i < nodes.length; i++) {
+            var key = nodes[i].getAttribute('data-i18n');
+            if (key === 'codexNote' && state.os === 'windows') {
+              nodes[i].textContent = dict.codexNoteWin;
+            } else if (key && Object.prototype.hasOwnProperty.call(dict, key)) {
+              nodes[i].textContent = dict[key];
+            }
+          }
+
+          var langBtns = document.querySelectorAll('[data-lang]');
+          for (var j = 0; j < langBtns.length; j++) {
+            var isCurrent = langBtns[j].getAttribute('data-lang') === state.lang;
+            langBtns[j].setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+          }
+        }
+
+        function applyTheme() {
+          document.documentElement.setAttribute('data-theme', state.theme);
+          var themeBtns = document.querySelectorAll('[data-theme-choice]');
+          for (var i = 0; i < themeBtns.length; i++) {
+            var isCurrent = themeBtns[i].getAttribute('data-theme-choice') === state.theme;
+            themeBtns[i].setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+          }
+        }
+
+        function applyOs() {
+          var paths = OS_PATHS[state.os] || OS_PATHS.macos;
+          var codexEl = document.getElementById('path-codex');
+          var claudeEl = document.getElementById('path-claude');
+          var opencodeEl = document.getElementById('path-opencode');
+          var antigravityEl = document.getElementById('path-antigravity');
+          if (codexEl) codexEl.textContent = paths.codex;
+          if (claudeEl) claudeEl.textContent = paths.claude;
+          if (opencodeEl) opencodeEl.textContent = paths.opencode;
+          if (antigravityEl) antigravityEl.textContent = paths.antigravity;
+
+          var osBtns = document.querySelectorAll('[data-os]');
+          for (var i = 0; i < osBtns.length; i++) {
+            var isCurrent = osBtns[i].getAttribute('data-os') === state.os;
+            osBtns[i].setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+          }
+
+          var dict = DICT[state.lang] || DICT.en;
+          var codexNoteEl = document.querySelector('[data-i18n="codexNote"]');
+          if (codexNoteEl) {
+            codexNoteEl.textContent = state.os === 'windows' ? dict.codexNoteWin : dict.codexNote;
+          }
+        }
+
+        function copyText(text, btn, defaultKey) {
+          var dict = DICT[state.lang] || DICT.en;
+          function flashCopied() {
+            btn.textContent = dict.copiedBtn;
+            window.setTimeout(function () {
+              var currentDict = DICT[state.lang] || DICT.en;
+              btn.textContent = currentDict[defaultKey] || currentDict.copyBtn;
+            }, 1400);
+          }
+
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).then(flashCopied, function () {});
+            return;
+          }
+
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.className = 'sr-copy-fallback';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            if (document.execCommand('copy')) {
+              flashCopied();
+            }
+          } catch (e) {
+            // Clipboard access blocked
+          }
+          document.body.removeChild(ta);
+        }
+
+        var langButtons = document.querySelectorAll('[data-lang]');
+        for (var i = 0; i < langButtons.length; i++) {
+          langButtons[i].addEventListener('click', function () {
+            state.lang = this.getAttribute('data-lang') === 'ru' ? 'ru' : 'en';
+            applyLang();
+          });
+        }
+
+        var themeButtons = document.querySelectorAll('[data-theme-choice]');
+        for (var j = 0; j < themeButtons.length; j++) {
+          themeButtons[j].addEventListener('click', function () {
+            var next = this.getAttribute('data-theme-choice');
+            if (next === 'dark' || next === 'light' || next === 'system') {
+              state.theme = next;
+              applyTheme();
+            }
+          });
+        }
+
+        var osButtons = document.querySelectorAll('[data-os]');
+        var osOrder = ['macos', 'linux', 'windows'];
+        for (var k = 0; k < osButtons.length; k++) {
+          osButtons[k].addEventListener('click', function () {
+            var next = this.getAttribute('data-os');
+            if (next && Object.prototype.hasOwnProperty.call(OS_PATHS, next)) {
+              state.os = next;
+              applyOs();
+            }
+          });
+          osButtons[k].addEventListener('keydown', function (ev) {
+            if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+            var cur = osOrder.indexOf(this.getAttribute('data-os'));
+            if (cur === -1) return;
+            ev.preventDefault();
+            var delta = ev.key === 'ArrowRight' ? 1 : -1;
+            var nextIdx = (cur + delta + osOrder.length) % osOrder.length;
+            state.os = osOrder[nextIdx];
+            applyOs();
+            var nextBtn = document.querySelector('[data-os="' + state.os + '"]');
+            if (nextBtn) nextBtn.focus();
+          });
+        }
+
+        var copyButtons = document.querySelectorAll('[data-copy-target]');
+        for (var m = 0; m < copyButtons.length; m++) {
+          copyButtons[m].addEventListener('click', function () {
+            var targetId = this.getAttribute('data-copy-target');
+            var targetEl = targetId ? document.getElementById(targetId) : null;
+            if (targetEl) {
+              copyText(targetEl.textContent || '', this, 'copyBtn');
+            }
+          });
+        }
+
+        var copyQuestionsBtn = document.getElementById('copy-questions-btn');
+        if (copyQuestionsBtn) {
+          copyQuestionsBtn.addEventListener('click', function () {
+            var dict = DICT[state.lang] || DICT.en;
+            var payload = [
+              '1. ' + dict.q1,
+              '2. ' + dict.q2,
+              '3. ' + dict.q3,
+              '4. ' + dict.q4,
+            ].join('\n\n');
+            copyText(payload, this, 'copyQuestionsBtn');
+          });
+        }
+
+        applyTheme();
+        applyOs();
+        applyLang();
+      })();
+    </script>
+  </body>
+</html>

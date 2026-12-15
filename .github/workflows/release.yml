@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Match tag to package version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build release bundle
+        run: npm run build
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Run CJS engine integration checks
+        run: node Tests.cjs
+
+      - name: Prepare release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "LoopNotch $GITHUB_REF_NAME" --notes-file .github/release-notes.md \
+            dist/LoopNotch.html dist/LoopNotch-*-bundle.zip dist/SHA256SUMS.txt

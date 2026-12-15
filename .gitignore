@@ -1,0 +1,14 @@
+node_modules/
+dist/*.tmp
+.vite/
+*.tgz
+/dist/
+/LoopNotch.html
+/LoopNotch-*.zip
+/PROJECT_BRIEF.md
+.env
+.env.*
+*.log
+*.jsonl
+!examples/*.jsonl
+.DS_Store

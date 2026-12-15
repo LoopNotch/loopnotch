@@ -1,0 +1,270 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+
+const enginePath = path.join(__dirname, 'dist', 'loopnotch-engine.cjs');
+assert.ok(fs.existsSync(enginePath), 'dist/loopnotch-engine.cjs must exist (run npm run build)');
+const engine = require(enginePath);
+
+const f = (n) => fs.readFileSync(path.join(__dirname, 'examples', n), 'utf8');
+const [cod, cla, op, ag] = [
+  '01-codex.jsonl',
+  '02-claude.jsonl',
+  '03-opencode.json',
+  '04-antigravity.jsonl',
+].map(f);
+
+const parse = (s, i = 1) => engine.parse(s, i).events;
+const g = (arr, join = false) => engine.analyzeCompat(arr, join).values;
+
+// --- 16 original baseline checks (preserved verbatim) ---
+let ev = [cod, cla, op, ag].flatMap((t, i) => parse(t, i + 1));
+assert.equal(ev.length, 4);
+assert.equal(g(ev).length, 1);
+assert.ok(g(ev)[0].match && g(ev)[0].cross && g(ev)[0].last.ok);
+assert.equal(g(ev.concat(ev))[0].runs.length, 4);
+assert.equal(g([ev[0], { ...ev[1], dir: '/different' }]).length, 2);
+assert.equal(g([ev[0], { ...ev[1], dir: '/different' }], true).length, 1);
+assert.equal(g([ev[0], { ...ev[1], output: 'different error' }])[0].match, false);
+assert.equal(g([ev[0], { ...ev[1], cmd: 'pytest -q other' }]).length, 2);
+assert.equal(parse(cod.replace('Process exited with code 1', 'unavailable'))[0].ok, null);
+assert.equal(parse(ag.replace('Command exited with code 0.', ''))[0].ok, null);
+assert.equal(parse(ag.replace('"step_index": 2', '"step_index": 3')).length, 0);
+assert.equal(parse(cla.replace('"is_error": true', '"is_error": false'))[0].ok, true);
+assert.equal(parse(cod.replace('code 1', 'code 0'))[0].ok, true);
+assert.equal(parse(op.replace('"exit": 1', '"exitCode": 0'))[0].ok, true);
+assert.equal(engine.parse('not-json\n' + cod, 1).bad, 1);
+assert.equal(parse(cod.split('\n').slice(0, 2).join('\n')).length, 0);
+assert.equal(g(ev.slice(0, 3))[0].last.ok, false);
+
+// --- LoopNotch 0.2 regression checks ---
+// 1. Codex empty output JSON does not fall back to raw JSON string
+const codEmpty = [
+  JSON.stringify({ type: 'session_meta', payload: { id: 's-empty', cwd: '/proj' } }),
+  JSON.stringify({
+    timestamp: '2026-12-15T08:00:00Z',
+    type: 'response_item',
+    payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"false"}' },
+  }),
+  JSON.stringify({
+    timestamp: '2026-12-15T08:00:01Z',
+    type: 'response_item',
+    payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ output: '', metadata: { exit_code: 1 } }) },
+  }),
+].join('\n');
+const codEmptyEvents = parse(codEmpty);
+assert.equal(codEmptyEvents.length, 1);
+assert.equal(codEmptyEvents[0].output, '');
+assert.equal(codEmptyEvents[0].ok, false);
+
+// 2. Antigravity empty output ("No output from the command.") stays empty and does not match as identical error
+const agNoOut = [
+  JSON.stringify({
+    step_index: 1,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-15T08:00:00Z',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test', Cwd: '/proj' } }],
+  }),
+  JSON.stringify({
+    step_index: 2,
+    type: 'GENERIC',
+    status: 'DONE',
+    created_at: '2026-12-15T08:00:05Z',
+    content: 'Command exited with code 1.\n\nNo output from the command.',
+  }),
+].join('\n');
+const agNoOutEv = parse(agNoOut);
+assert.equal(agNoOutEv[0].output, '');
+assert.equal(g([agNoOutEv[0], { ...agNoOutEv[0], uid: 'step1@L99', startedAt: agNoOutEv[0].startedAt + 1000, t: agNoOutEv[0].startedAt + 1000 }])[0].match, false);
+
+// 3. Antigravity truncated_fields, CANCELED, /rewind, and background task_id
+const agEdge = [
+  JSON.stringify({
+    step_index: 1,
+    type: 'PLANNER_RESPONSE',
+    model: 'gemini-4-neon-high',
+    created_at: '2026-12-15T08:01:00Z',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest -q', Cwd: '/proj' } }],
+  }),
+  JSON.stringify({
+    step_index: 2,
+    type: 'GENERIC',
+    status: 'DONE',
+    truncated_fields: ['content'],
+    created_at: '2026-12-15T08:01:02Z',
+    content: 'Command exited with code 1.\n\nCommand output:\nTruncated error...',
+  }),
+  JSON.stringify({
+    step_index: 2,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-15T08:02:00Z',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest -q', Cwd: '/proj' } }],
+  }),
+  JSON.stringify({
+    step_index: 3,
+    type: 'GENERIC',
+    status: 'CANCELED',
+    created_at: '2026-12-15T08:02:03Z',
+    content: 'Canceled by user',
+  }),
+  JSON.stringify({
+    step_index: 4,
+    type: 'PLANNER_RESPONSE',
+    created_at: '2026-12-15T08:03:00Z',
+    tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run build', Cwd: '/proj' } }],
+  }),
+  JSON.stringify({
+    step_index: 5,
+    type: 'GENERIC',
+    status: 'RUNNING',
+    created_at: '2026-12-15T08:03:01Z',
+    content: 'Tool is running as a background task with task id: conv-1/task-9',
+  }),
+  JSON.stringify({
+    step_index: 6,
+    type: 'SYSTEM_MESSAGE',
+    status: 'DONE',
+    created_at: '2026-12-15T08:03:20Z',
+    content: 'Task id "conv-1/task-9" finished with result:\nCommand exited with code 0.\n\nCommand output:\nbuilt ok',
+  }),
+].join('\n');
+const agEdgeRes = engine.parseLogContent(agEdge, 1, 'transcript.jsonl');
+assert.equal(agEdgeRes.events.length, 3);
+assert.equal(agEdgeRes.events[0].outputTruncated, true);
+assert.equal(agEdgeRes.events[1].status, 'canceled');
+assert.equal(agEdgeRes.events[2].status, 'ok');
+assert.equal(agEdgeRes.events[2].output, 'built ok');
+
+// 4. Handoff safety: no raw commands, paths, secrets, sessionIds, or models in default brief / prompt
+const secretReport = engine.analyze([
+  {
+    ...ev[0],
+    cmd: 'curl -H "Authorization: Bearer sk-secret1234567890abcdef" https://internal.local/api',
+    cwd: '/home/alice/private-repo',
+    sessionId: 'Codex/secret-session-999',
+    model: 'gpt-5-secret',
+    output: 'sk-proj-secretvalue12345678901234567890 failed',
+  },
+  {
+    ...ev[1],
+    cmd: 'curl -H "Authorization: Bearer sk-secret1234567890abcdef" https://internal.local/api',
+    cwd: '/home/alice/private-repo',
+    sessionId: 'Claude Code/secret-session-888',
+    model: 'claude-secret',
+    output: 'sk-proj-secretvalue12345678901234567890 failed',
+  },
+]);
+const handoffBrief = engine.buildCaseHandoff(secretReport.groups[0], 'brief').text;
+assert.ok(!handoffBrief.includes('sk-secret'));
+assert.ok(!handoffBrief.includes('sk-proj-'));
+assert.ok(!handoffBrief.includes('/home/alice/private-repo'));
+assert.ok(!handoffBrief.includes('secret-session'));
+assert.ok(!handoffBrief.includes('gpt-5-secret'));
+assert.ok(handoffBrief.includes('команда 1'));
+
+// 5. Secret detector flags secrets without echoing the secret value
+const scan = engine.detectSecrets('Bearer abcdefghijklmnop12345 sk-test1234567890abcdefghij');
+assert.equal(scan.hasFindings, true);
+assert.ok(!JSON.stringify(scan).includes('sk-test1234567890abcdefghij'));
+assert.ok(!JSON.stringify(scan).includes('abcdefghijklmnop12345'));
+
+// 6. Built LoopNotch.html strict CSP & offline check
+const htmlPath = path.join(__dirname, 'LoopNotch.html');
+assert.ok(fs.existsSync(htmlPath), 'LoopNotch.html must exist');
+const builtHtml = fs.readFileSync(htmlPath, 'utf8');
+assert.ok(builtHtml.includes("default-src 'none'"));
+assert.ok(builtHtml.includes('LoopNotch'));
+
+// --- LoopNotch 0.3 regression checks ---
+// 7. isVerificationCommand rejects non-verifiers and accepts actual runners
+assert.equal(engine.isVerificationCommand('npx vitest run'), true);
+assert.equal(engine.isVerificationCommand('cat test'), false);
+assert.equal(engine.isVerificationCommand('rm -rf build'), false);
+assert.equal(engine.isVerificationCommand('npm run dev'), false);
+
+// 8. Branch-aware cross_branch_unconfirmed & CheckFreshness
+const t0 = 1700000000000;
+const branchReport = engine.analyzeCompat([
+  { cmd: 'pytest', t: t0, startedAt: t0, completedAt: t0 + 1000, ok: false, output: 'err', gitBranch: 'main', gitCommit: 'aaa1111' },
+  { cmd: 'pytest', t: t0 + 2000, startedAt: t0 + 2000, completedAt: t0 + 3000, ok: true, output: 'ok', gitBranch: 'feat', gitCommit: 'bbb2222' },
+]).report;
+assert.equal(branchReport.groups[0].classification, 'cross_branch_unconfirmed');
+assert.equal(branchReport.groups[0].successOnDifferentBranch, true);
+assert.equal(branchReport.projects[0].checks[0].freshness, 'matches_known_version');
+assert.equal(branchReport.projects[0].checks[0].uncommittedCaveat, true);
+
+// 9. Codex CommandExecution + Antigravity multi-tool + English locale
+const ceRes = engine.parseLogContent(
+  JSON.stringify({
+    timestamp: '2026-12-15T09:00:10Z',
+    type: 'event_msg',
+    payload: {
+      type: 'item_completed',
+      item: {
+        id: 'ce-cjs',
+        type: 'CommandExecution',
+        command: ['/usr/bin/bash', '-lc', 'npm test'],
+        cwd: '/demo/sample',
+        duration: { secs: 2, nanos: 0 },
+        exit_code: 0,
+        aggregated_output: 'ok',
+      },
+    },
+  }),
+  1,
+  'codex.jsonl',
+  0,
+  'en'
+);
+assert.equal(ceRes.events.length, 1);
+assert.equal(ceRes.events[0].cmd, 'npm test');
+assert.equal(engine.parseLogContent('', 1, 'empty.jsonl', 0, 'en').format, 'Format not recognized');
+
+// --- LoopNotch 0.3.1 regression checks ---
+// 10. Dotted Git branches in git status -sb (with and without upstream)
+const dottedLog = [
+  JSON.stringify({ type: 'session_meta', payload: { id: 's1', cwd: '/demo/sample' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:02:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'r1', arguments: '{"cmd":"git status -sb"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:03:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'r1', output: 'Process exited with code 0\nOutput:\n## release/1.2...origin/release/1.2' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:04:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'r2', arguments: '{"cmd":"pytest"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:05:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'r2', output: 'Process exited with code 1\nOutput:\nbad' } }),
+  JSON.stringify({ type: 'session_meta', payload: { id: 's2', cwd: '/demo/sample' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:06:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'r3', arguments: '{"cmd":"git status -sb"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:07:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'r3', output: 'Process exited with code 0\nOutput:\n## release/1.3' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:08:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'r4', arguments: '{"cmd":"pytest"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T08:09:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'r4', output: 'Process exited with code 0\nOutput:\nok' } }),
+].join('\n');
+const dottedReport = engine.analyze(engine.parseLogContent(dottedLog, 1, 'dotted.jsonl').events);
+const dottedPytest = dottedReport.groups.find((gr) => gr.cmd === 'pytest');
+assert.deepEqual(dottedPytest.branches, ['release/1.2', 'release/1.3']);
+assert.equal(dottedPytest.classification, 'cross_branch_unconfirmed');
+assert.equal(dottedPytest.successOnDifferentBranch, true);
+
+// 11. Unknown branch on passing run must not claim different branch
+const unknownPassReport = engine.analyzeCompat([
+  { dir: '/proj', sid: 's1', cmd: 'pytest', t: t0, startedAt: t0, completedAt: t0 + 1000, ok: false, output: 'err', gitBranch: 'feature', gitCommit: 'bbbb111' },
+  { dir: '/proj', sid: 's2', cmd: 'pytest', t: t0 + 2000, startedAt: t0 + 2000, completedAt: t0 + 3000, ok: true, output: 'ok', gitBranch: null, gitCommit: null },
+]).report;
+assert.equal(unknownPassReport.groups[0].successOnDifferentBranch, false);
+assert.equal(unknownPassReport.groups[0].recoveryBranchComparison, 'unknown');
+assert.equal(unknownPassReport.groups[0].recoveryBranchMissingSide, 'pass');
+const unknownBriefRu = engine.buildCaseHandoff(unknownPassReport.groups[0], 'brief', { locale: 'ru' }).text;
+assert.ok(!unknownBriefRu.includes('на другой ветке'));
+assert.ok(unknownBriefRu.includes('ветку успешного запуска установить нельзя'));
+
+// 12. Known different branch handoff uses unambiguous wording without current-branch assumption and passes RU grammar
+const knownBriefRu = engine.buildCaseHandoff(branchReport.groups[0], 'brief', { locale: 'ru' }).text;
+assert.ok(!knownBriefRu.includes('текущей ветки'));
+assert.ok(knownBriefRu.includes('Для ветки, на которой произошла ошибка, исправление не подтверждено'));
+assert.ok(!knownBriefRu.includes('повтори только команда 1'));
+assert.ok(knownBriefRu.includes('повтори только команду 1'));
+
+// 13. Short vs full SHA matching
+const shaMatchReport = engine.analyzeCompat([
+  { cmd: 'pytest', t: t0, startedAt: t0, completedAt: t0 + 1000, ok: true, output: 'ok', gitBranch: 'main', gitCommit: 'abcdef1' },
+  { cmd: 'git rev-parse HEAD', t: t0 + 2000, startedAt: t0 + 2000, completedAt: t0 + 3000, ok: true, output: 'ok', gitBranch: 'main', gitCommit: 'abcdef1234567890abcdef1234567890abcdef12' },
+]).report;
+assert.equal(shaMatchReport.projects[0].checks[0].freshness, 'matches_known_version');
+
+console.log('29 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 regressions)');

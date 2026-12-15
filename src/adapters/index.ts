@@ -1,0 +1,377 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+import { fnv1aHash, isRecord } from '../core/normalize';
+import {
+  LIMITS,
+  type AgentName,
+  type BatchInputFile,
+  type FileDiagnostic,
+  type FileDiagnosticStatus,
+  type ParseBatchResult,
+  type ParseFileResult,
+  type RunEvent,
+} from '../core/types';
+import { createAntigravityParser } from './antigravity';
+import { createClaudeParser } from './claude';
+import { createCodexParser } from './codex';
+import { isOpenCodeRoot, parseOpenCodeRoot } from './opencode';
+
+export type AdapterLocale = 'ru' | 'en';
+
+function getUnrecognizedFormatLabel(locale: AdapterLocale): string {
+  return locale === 'en' ? 'Format not recognized' : 'Формат не распознан';
+}
+
+function buildReasons(params: {
+  formats: AgentName[];
+  eventCount: number;
+  badLines: number;
+  skippedCalls: number;
+  truncatedOutputs: number;
+  isEmpty: boolean;
+  locale: AdapterLocale;
+}): string[] {
+  const {
+    formats,
+    eventCount,
+    badLines,
+    skippedCalls,
+    truncatedOutputs,
+    isEmpty,
+    locale,
+  } = params;
+  const reasons: string[] = [];
+
+  if (isEmpty) {
+    reasons.push(locale === 'en' ? 'File is empty.' : 'Файл пуст.');
+    return reasons;
+  }
+
+  if (formats.length === 0) {
+    reasons.push(
+      locale === 'en'
+        ? 'Log format not recognized (Codex, Claude Code, OpenCode, and Antigravity are supported).'
+        : 'Формат журнала не распознан (поддерживаются Codex, Claude Code, OpenCode и Antigravity).'
+    );
+  } else if (eventCount === 0) {
+    reasons.push(
+      locale === 'en'
+        ? `Format recognized (${formats.join(', ')}), but no completed shell commands were found.`
+        : `Формат распознан (${formats.join(', ')}), но завершённые команды оболочки не найдены.`
+    );
+  }
+
+  if (badLines > 0) {
+    reasons.push(
+      locale === 'en'
+        ? `Malformed or unparsed JSON lines: ${badLines}.`
+        : `Повреждённых или неразобранных строк JSON: ${badLines}.`
+    );
+  }
+
+  if (skippedCalls > 0) {
+    reasons.push(
+      locale === 'en'
+        ? `Skipped or incomplete command calls: ${skippedCalls}.`
+        : `Пропущенных или незавершённых вызовов команд: ${skippedCalls}.`
+    );
+  }
+
+  if (truncatedOutputs > 0) {
+    if (formats.includes('Antigravity')) {
+      reasons.push(
+        locale === 'en'
+          ? `Truncated command outputs: ${truncatedOutputs} (Antigravity truncated content/error — choose transcript_full.jsonl if available).`
+          : `Усечённых выводов команд: ${truncatedOutputs} (в Antigravity поле content/error обрезано — при наличии выберите transcript_full.jsonl).`
+      );
+    } else {
+      reasons.push(
+        locale === 'en'
+          ? `Truncated command outputs: ${truncatedOutputs}.`
+          : `Усечённых выводов команд: ${truncatedOutputs}.`
+      );
+    }
+  }
+
+  return reasons;
+}
+
+function classifyStatus(params: {
+  formats: AgentName[];
+  eventCount: number;
+  badLines: number;
+  skippedCalls: number;
+  truncatedOutputs: number;
+  isEmpty: boolean;
+}): FileDiagnosticStatus {
+  const {
+    formats,
+    eventCount,
+    badLines,
+    skippedCalls,
+    truncatedOutputs,
+    isEmpty,
+  } = params;
+
+  if (isEmpty || formats.length === 0) {
+    return 'unreadable';
+  }
+  if (eventCount === 0) {
+    return 'no_commands';
+  }
+  if (badLines > 0 || skippedCalls > 0 || truncatedOutputs > 0) {
+    return 'partial';
+  }
+  return 'ok';
+}
+
+/** Parses a single log file's text into normalized RunEvents and structured FileDiagnostic. */
+export function parseLogContent(
+  raw: string,
+  slot: number,
+  fileName = '',
+  sizeBytes = 0,
+  locale: AdapterLocale = 'ru'
+): ParseFileResult {
+  const fileHash = fnv1aHash(raw);
+  const resolvedSize = sizeBytes > 0 ? sizeBytes : raw.length;
+  const unrecognizedLabel = getUnrecognizedFormatLabel(locale);
+
+  if (sizeBytes > LIMITS.MAX_FILE_BYTES) {
+    const diagnostic: FileDiagnostic = {
+      slot,
+      fileName,
+      sizeBytes: resolvedSize,
+      status: 'unreadable',
+      formats: [],
+      formatLabel: unrecognizedLabel,
+      experimental: false,
+      eventCount: 0,
+      badLines: 0,
+      skippedCalls: 0,
+      truncatedOutputs: 0,
+      duplicateFile: false,
+      reasons: [
+        locale === 'en'
+          ? 'File exceeds the 32 MiB limit and was skipped.'
+          : 'Файл превышает ограничение 32 МиБ и был пропущен.',
+      ],
+    };
+    return {
+      events: [],
+      diagnostic,
+      fileHash,
+      bad: 0,
+      skip: 0,
+      format: unrecognizedLabel,
+    };
+  }
+
+  const cleanRaw = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  const trimmedFull = cleanRaw.trim();
+
+  if (!trimmedFull) {
+    const diagnostic: FileDiagnostic = {
+      slot,
+      fileName,
+      sizeBytes: resolvedSize,
+      status: 'unreadable',
+      formats: [],
+      formatLabel: unrecognizedLabel,
+      experimental: false,
+      eventCount: 0,
+      badLines: 0,
+      skippedCalls: 0,
+      truncatedOutputs: 0,
+      duplicateFile: false,
+      reasons: [locale === 'en' ? 'File is empty.' : 'Файл пуст.'],
+    };
+    return {
+      events: [],
+      diagnostic,
+      fileHash,
+      bad: 0,
+      skip: 0,
+      format: unrecognizedLabel,
+    };
+  }
+
+  let openCodeRoot: unknown = null;
+  if (trimmedFull.startsWith('{') && trimmedFull.endsWith('}')) {
+    try {
+      openCodeRoot = JSON.parse(trimmedFull);
+    } catch {
+      openCodeRoot = null;
+    }
+  }
+
+  const events: RunEvent[] = [];
+  const formats: AgentName[] = [];
+  let badLines = 0;
+  let skippedCalls = 0;
+  let truncatedOutputs = 0;
+  let experimental = false;
+
+  if (isOpenCodeRoot(openCodeRoot)) {
+    const res = parseOpenCodeRoot(openCodeRoot, slot, fileName, fileHash);
+    formats.push('OpenCode');
+    events.push(...res.events);
+    skippedCalls = res.skippedCalls;
+    truncatedOutputs = res.truncatedOutputs;
+  } else {
+    const codex = createCodexParser(slot, fileName, fileHash);
+    const claude = createClaudeParser(slot, fileName, fileHash);
+    const antigravity = createAntigravityParser(slot, fileName, fileHash);
+
+    const lines = cleanRaw.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = (lines[i] ?? '').trim();
+      if (!line) {
+        continue;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        badLines++;
+        continue;
+      }
+
+      if (!isRecord(parsed)) {
+        badLines++;
+        continue;
+      }
+
+      const lineNumber = i + 1;
+      codex.feed(parsed, lineNumber);
+      claude.feed(parsed, lineNumber);
+      antigravity.feed(parsed, lineNumber);
+    }
+
+    const results: Array<{ agent: AgentName; res: ReturnType<typeof codex.finish> }> = [
+      { agent: 'Codex', res: codex.finish() },
+      { agent: 'Claude Code', res: claude.finish() },
+      { agent: 'Antigravity', res: antigravity.finish() },
+    ];
+
+    for (const { agent, res } of results) {
+      if (res.detected) {
+        formats.push(agent);
+      }
+      if (res.experimental) {
+        experimental = true;
+      }
+      events.push(...res.events);
+      skippedCalls += res.skippedCalls;
+      truncatedOutputs += res.truncatedOutputs;
+    }
+  }
+
+  const formatLabel =
+    formats.length > 0 ? formats.join(', ') : unrecognizedLabel;
+  const status = classifyStatus({
+    formats,
+    eventCount: events.length,
+    badLines,
+    skippedCalls,
+    truncatedOutputs,
+    isEmpty: false,
+  });
+  const reasons = buildReasons({
+    formats,
+    eventCount: events.length,
+    badLines,
+    skippedCalls,
+    truncatedOutputs,
+    isEmpty: false,
+    locale,
+  });
+
+  const diagnostic: FileDiagnostic = {
+    slot,
+    fileName,
+    sizeBytes: resolvedSize,
+    status,
+    formats,
+    formatLabel,
+    experimental,
+    eventCount: events.length,
+    badLines,
+    skippedCalls,
+    truncatedOutputs,
+    duplicateFile: false,
+    reasons,
+  };
+
+  return {
+    events,
+    diagnostic,
+    fileHash,
+    bad: badLines,
+    skip: skippedCalls,
+    format: formatLabel,
+  };
+}
+
+/** Parses a batch of log files, enforcing size/count limits and flagging duplicate files. */
+export function parseBatch(
+  files: BatchInputFile[],
+  locale: AdapterLocale = 'ru'
+): ParseBatchResult {
+  if (files.length > LIMITS.MAX_FILES) {
+    return {
+      events: [],
+      diagnostics: [],
+      rejectedReason:
+        locale === 'en'
+          ? `File limit exceeded: selected ${files.length}, maximum ${LIMITS.MAX_FILES} per import.`
+          : `Превышен лимит файлов: выбрано ${files.length}, максимум ${LIMITS.MAX_FILES} за один импорт.`,
+    };
+  }
+
+  const totalBytes = files.reduce(
+    (sum, file) => sum + (Number.isFinite(file.size) && file.size >= 0 ? file.size : 0),
+    0
+  );
+  if (totalBytes > LIMITS.MAX_TOTAL_BYTES) {
+    return {
+      events: [],
+      diagnostics: [],
+      rejectedReason:
+        locale === 'en'
+          ? 'Total batch size limit exceeded: maximum 96 MiB per import.'
+          : 'Превышен общий объём набора: максимум 96 МиБ за один импорт.',
+    };
+  }
+
+  const allEvents: RunEvent[] = [];
+  const diagnostics: FileDiagnostic[] = [];
+  const seenHashes = new Set<string>();
+
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]!;
+    const result = parseLogContent(file.text, i + 1, file.name, file.size, locale);
+
+    if (file.size <= LIMITS.MAX_FILE_BYTES && result.diagnostic.status !== 'unreadable') {
+      if (seenHashes.has(result.fileHash)) {
+        result.diagnostic.duplicateFile = true;
+        result.diagnostic.reasons.push(
+          locale === 'en'
+            ? 'Duplicate of an already added file (content hash matched).'
+            : 'Дубликат уже добавленного файла (совпал хеш содержимого).'
+        );
+      } else {
+        seenHashes.add(result.fileHash);
+      }
+    }
+
+    allEvents.push(...result.events);
+    diagnostics.push(result.diagnostic);
+  }
+
+  return {
+    events: allEvents,
+    diagnostics,
+    rejectedReason: null,
+  };
+}

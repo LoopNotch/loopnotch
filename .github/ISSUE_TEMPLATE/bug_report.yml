@@ -1,0 +1,68 @@
+name: Bug report
+description: Report a parser, check-freshness, handoff, or UI issue in LoopNotch
+title: '[Bug]: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### ⚠️ Privacy Warning — NEVER paste raw logs or secrets
+        LoopNotch is designed to keep your logs local on your machine.
+        **NEVER paste raw AI session logs, real terminal outputs, API keys, tokens, passwords, internal URLs, or private file paths** into this form.
+        Use only minimal, synthetic/anonymized examples.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Codex log parser
+        - Claude Code log parser
+        - OpenCode log parser
+        - Antigravity log parser
+        - Check freshness / branch detection
+        - Handoff summary / secret scanner
+        - UI / export / CSP
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and browser
+      description: e.g., Linux · Chromium 130, macOS · Safari 18, Windows · Firefox 132
+      placeholder: 'Linux · Chrome 130 (opened via file:// or localhost)'
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: LoopNotch version
+      placeholder: '0.3.1'
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened vs. what you expected
+      description: Describe the bug clearly without pasting raw logs or private commands.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal anonymized reproduction (optional)
+      description: Synthetic JSONL/JSON shape or steps only. Replace all paths, branch names, and outputs with dummy values.
+      render: json
+
+  - type: checkboxes
+    id: privacy_ack
+    attributes:
+      label: Privacy confirmation
+      options:
+        - label: I confirm I have NOT included raw personal logs, secrets, tokens, or private paths.
+          required: true

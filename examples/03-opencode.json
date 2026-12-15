@@ -1,0 +1,1 @@
+{"info": {"id": "session3", "directory": "/demo/sample"}, "messages": [{"info": {"role": "assistant"}, "parts": [{"type": "tool", "tool": "bash", "callID": "run3", "state": {"status": "completed", "metadata": {"exit": 1}, "output": "FileNotFoundError: fixture.csv", "input": {"command": "pytest -q tests/test_prices.py"}, "time": {"start": "2026-12-15T08:06:00Z"}}}]}]}
