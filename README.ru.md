@@ -1,10 +1,10 @@
-# LoopNotch
+# <img src="https://loopnotch.github.io/brand/favicon.svg" width="36" height="36" alt="" align="absmiddle"> LoopNotch
 
 **Тест прошёл. А на какой ветке он падал?**
 
 LoopNotch сравнивает команды из разных сессий ИИ-агентов, группирует одинаковые ошибки и показывает, если успешный запуск был на другой ветке. По результатам можно подготовить сводку для следующего агента.
 
-[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Файлы релиза и контрольные суммы](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [English](README.md)
+[Сайт](https://loopnotch.github.io/?lang=ru) · [Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Файлы релиза и контрольные суммы](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [English](README.md)
 
 Откройте скачанный HTML в настольном браузере. Встроенный пример работает без интернета, установки, регистрации и ключей API.
 

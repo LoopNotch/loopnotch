@@ -1,10 +1,10 @@
-# LoopNotch
+# <img src="https://loopnotch.github.io/brand/favicon.svg" width="36" height="36" alt="" align="absmiddle"> LoopNotch
 
 **The test passed. Was it on the branch that failed?**
 
 LoopNotch compares shell commands across AI coding sessions. It groups matching failures, flags checks that passed on a different branch and prepares a short handoff for your next agent.
 
-[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Release files and checksums](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [Русский](README.ru.md)
+[Website](https://loopnotch.github.io/) · [Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Release files and checksums](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [Русский](README.ru.md)
 
 Open the HTML file in a desktop browser. The demo works offline without an account, API key or installation.
 
