@@ -1,4 +1,4 @@
-LoopNotch 0.4.0 (local release candidate / локальный релиз-кандидат)
+LoopNotch 0.4.0
 
 Open LoopNotch.html in a desktop browser (works offline via file://).
 In the built-in Atlas demo, select the auth test and compare the first and last runs:
@@ -31,5 +31,5 @@ JSON-отчёт, сохранённый под свободным именем �
 или снимки экрана с данными проекта в публичных обсуждениях.
 
 LoopNotch · Mozilla Public License 2.0 (LICENSE)
-Repository / Репозиторий (latest published tag: v0.3.1 · local candidate: 0.4.0)
-https://github.com/LoopNotch/loopnotch
+Repository / Репозиторий
+https://github.com/LoopNotch/loopnotch/tree/v0.4.0

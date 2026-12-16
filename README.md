@@ -2,11 +2,11 @@
 
 **The test passed. Was it on the branch that failed?**
 
-LoopNotch compares shell commands across AI coding sessions. It groups matching failures, flags checks that passed on a different branch, optionally links local `ccusage` session spend for Claude Code and Codex, and prepares a short handoff for your next agent.
+Compare shell commands across AI coding sessions, spot repeated failures and see which branch passed. Prepare a handoff for your next agent or add a ccusage report to decide which session to review first.
 
-[Website](https://loopnotch.github.io/) · [Latest published release (v0.3.1)](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [Download v0.3.1 HTML](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Русский](README.ru.md)
+[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.0/LoopNotch.html) · [Release v0.4.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.0) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
 
-> **Local candidate note:** This branch contains **LoopNotch 0.4.0 (local release candidate)** with optional offline `ccusage` spend import. It has not been tagged or published to GitHub Releases yet; the latest published download above remains `v0.3.1`.
+**New in 0.4.0.** [Try the ccusage example](https://loopnotch.github.io/ccusage/). Compare two open checks with fictional data, without installing a CLI or sharing logs.
 
 Open `LoopNotch.html` in a desktop browser via `file://`. Both built-in demos work offline without an account, API key, or installation.
 
@@ -94,7 +94,7 @@ Only after showing a useful result, LoopNotch offers a collapsible, non-blocking
 
 ## What is verified vs. what remains to verify
 
-- **Verified on synthetic / fictional datasets (0.4.0 local candidate):** `ccusage 20.1.3` unified `session[]` parsing, Claude Code & Codex exact-ID linking, `--no-cost`, `--mode calculate`, `--mode display` (`$0` with tokens caveat), `missingPricing` / `unpricedModels` partial coverage, shared multi-command sessions, partial time-filtered reports, duplicate copies vs. conflicting log files, untrusted JSON HTML escaping, OpenCode & Antigravity regression safety, handoff & Pro-text isolation, strict offline SHA-256 CSP, and zero network requests under `file://`.
+- **Verified on synthetic / fictional datasets (0.4.0):** `ccusage 20.1.3` unified `session[]` parsing, Claude Code & Codex exact-ID linking, `--no-cost`, `--mode calculate`, `--mode display` (`$0` with tokens caveat), `missingPricing` / `unpricedModels` partial coverage, shared multi-command sessions, partial time-filtered reports, duplicate copies vs. conflicting log files, untrusted JSON HTML escaping, OpenCode & Antigravity regression safety, handoff & Pro-text isolation, strict offline SHA-256 CSP, and zero network requests under `file://`.
 - **Not yet verified on real user logs:** Real-world session ID match rate across diverse local Claude Code and Codex setups (renamed transcripts, custom `$CODEX_HOME`, archived sessions), compatibility with `ccusage` versions newer than `20.1.3`, whether spend changes real-world triage decisions, and repeat usage / Pro willingness to pay.
 
 ## Privacy
@@ -130,4 +130,4 @@ Then verify the standalone artifact offline:
 
 ## License
 
-LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). The latest published tag is [v0.3.1](https://github.com/LoopNotch/loopnotch/tree/v0.3.1); this branch holds the local `0.4.0` candidate with build scripts, tests, and synthetic examples. Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
+LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.4.0](https://github.com/LoopNotch/loopnotch/tree/v0.4.0). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
