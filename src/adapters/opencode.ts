@@ -5,7 +5,7 @@ import {
   normalizeErrorOutput,
   parseTimestamp,
 } from '../core/normalize';
-import type { RunEvent, RunStatus, StatusReason } from '../core/types';
+import type { RunEvent, RunStatus, SessionIdSource, StatusReason } from '../core/types';
 import type { AdapterStreamResult } from './codex';
 
 export interface OpenCodeRoot extends Record<string, unknown> {
@@ -30,8 +30,10 @@ export function parseOpenCodeRoot(
   let truncatedOutputs = 0;
 
   const info = root.info;
-  const rawSid = typeof info.id === 'string' && info.id.trim() ? info.id.trim() : fileHash;
+  const explicitSid = typeof info.id === 'string' && info.id.trim() ? info.id.trim() : null;
+  const rawSid = explicitSid ?? fileHash;
   const sessionId = `OpenCode/${rawSid}`;
+  const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
   const rootDir = typeof info.directory === 'string' ? info.directory.trim() : '';
 
   const extractGit = (gitObj: unknown): { branch: string | null; commit: string | null } => {
@@ -173,6 +175,9 @@ export function parseOpenCodeRoot(
       const ev: RunEvent = {
         agent: 'OpenCode',
         sessionId,
+        rawSessionId: explicitSid,
+        sessionIdSource,
+        fileHash,
         callId,
         cwd,
         cmd,

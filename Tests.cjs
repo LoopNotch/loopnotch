@@ -267,4 +267,45 @@ const shaMatchReport = engine.analyzeCompat([
 ]).report;
 assert.equal(shaMatchReport.projects[0].checks[0].freshness, 'matches_known_version');
 
-console.log('29 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 regressions)');
+// --- LoopNotch 0.4.0 regression checks ---
+// 14. Adapter session-ID provenance (explicit vs file_hash)
+const provCodex = engine.parseLogContent(cod, 1, '01-codex.jsonl');
+assert.equal(provCodex.events[0].rawSessionId, 'session-1');
+assert.equal(provCodex.events[0].sessionIdSource, 'explicit');
+assert.equal(provCodex.events[0].fileHash, provCodex.fileHash);
+const provFallback = engine.parseLogContent(cod.split('\n').slice(1).join('\n'), 1, 'no-meta.jsonl');
+assert.equal(provFallback.events[0].rawSessionId, null);
+assert.equal(provFallback.events[0].sessionIdSource, 'file_hash');
+
+// 15. ccusage candidate detection excludes OpenCode and detects unified/non-unified shapes
+assert.equal(engine.detectCcusageCandidate(op, '03-opencode.json').isCandidate, false);
+assert.equal(engine.detectCcusageCandidate(JSON.stringify({ session: [] }), 'ccusage-session.json').shape, 'unified_session');
+assert.equal(engine.detectCcusageCandidate(JSON.stringify({ sessions: [] }), 'claude.json').shape, 'focused_sessions');
+assert.equal(engine.parseCcusageContent(JSON.stringify({ sessions: [] }), 'claude.json').errorCode, 'unsupported_shape');
+
+// 16. Strict Codex ID normalization & small non-zero USD formatting
+assert.equal(
+  engine.normalizeCodexSessionId('2026/12/15/rollout-2026-12-15T08-04-00-00000004-1111-4000-8000-111111111114'),
+  '00000004-1111-4000-8000-111111111114'
+);
+assert.equal(engine.normalizeCodexSessionId('foo-00000004-1111-4000-8000-111111111114'), null);
+assert.equal(engine.normalizeCodexSessionId('00000004-1111-4000-8000'), null);
+assert.equal(engine.formatUsd(0.00001), '$0.00001');
+assert.equal(engine.formatUsd(0.08998500000000001), '$0.089985');
+
+// 17. Priority tutorial demo matches 4 unique sessions, flips priority in open_checks_first, and leaks zero spend to handoff
+const tutDemo = engine.createPriorityTutorialDemo();
+const tutReport = engine.analyze(tutDemo.events, false);
+const tutMatch = engine.matchCcusageToReport(tutReport, tutDemo.ccusageReport);
+assert.equal(tutMatch.matchedSessionCount, 4);
+assert.equal(tutMatch.totalTokens, 75300);
+assert.ok(Math.abs(tutMatch.usdTotal - 0.1749) < 1e-6);
+assert.equal(tutMatch.ignoredOtherSourceRowCount, 1);
+const tutSorted = engine.sortGroupsWithCcusage(tutReport.groups, tutMatch, 'open_checks_first');
+assert.equal(tutReport.groups[0].cmd, 'pytest tests/test_csv_export.py -q');
+assert.equal(tutSorted[0].cmd, 'pytest tests/test_checkout_auth.py -q');
+assert.equal(tutSorted[2].cmd, 'npm run typecheck');
+const tutBrief = engine.buildCaseHandoff(tutSorted[0], 'brief', { locale: 'en' }).text;
+assert.ok(!tutBrief.includes('69,800') && !tutBrief.includes('0.1614') && !tutBrief.includes('$'));
+
+console.log('33 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 4 LoopNotch 0.4.0 regressions)');

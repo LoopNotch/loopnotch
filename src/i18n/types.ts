@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type {
+  CcusageDetectedShape,
+  CcusageParseErrorCode,
+  CcusageRowCostState,
+  CcusageUnmatchedReason,
+} from '../ccusage/types';
+import type {
   CaseClassification,
   CheckFreshness,
   FileDiagnosticStatus,
@@ -111,10 +117,15 @@ export interface Dictionary {
   topBar: {
     toggleNavLabel: string;
     demoProjectName: string;
+    demoTutorialName: string;
     demoTitle: string;
+    demoTutorialTitle: string;
     newReport: string;
     importShort: string;
     importWideSuffix: string;
+    ccusageShort: string;
+    ccusageWideSuffix: string;
+    ccusageActiveShort: string;
     helpLabel: string;
   };
   caseList: {
@@ -274,6 +285,8 @@ export interface Dictionary {
       opencode: string;
       antigravity: string;
     };
+    ccusageTitle: string;
+    ccusageBody: string;
     limitsNote: string;
     limitationsTitle: string;
     limitations: string[];
@@ -333,5 +346,146 @@ export interface Dictionary {
     errorClusterMany: string;
     readingFilePrefix: string;
     readingFileOf: string;
+    tokenShort: string;
+  };
+  logPathsHelp: {
+    summaryTitle: string;
+    noHomeFolderNote: string;
+    customPathsCaveat: string;
+    codexArchivedLabel: string;
+    codexArchivedUnix: string;
+    codexArchivedWindows: string;
+    claudeProjectNote: string;
+    otherAgentsNote: string;
+  };
+  ccusage: {
+    addSpendAction: string;
+    replaceReportAction: string;
+    removeReportAction: string;
+    chooseFileAction: string;
+    atlasDemoAction: string;
+    tutorialDemoAction: string;
+    tutorialDemoButtonTitle: string;
+    enableFictionalAction: string;
+    disableFictionalAction: string;
+    fictionalBadge: string;
+    tutorialBannerOn: string;
+    tutorialBannerOff: string;
+    commandSectionTitle: string;
+    commandSectionIntro: string;
+    freeFilenameWarning: string;
+    standardCommandLabel: string;
+    noCostCommandLabel: string;
+    copyCommand: string;
+    copiedCommand: string;
+    mixedBatchHint: string;
+    stripTitle: string;
+    perLoadedReport: string;
+    matchedSessionsLabel: string;
+    tokensLabel: string;
+    usdLabel: string;
+    usdOmitted: string;
+    usdUnpriced: string;
+    usdZeroWithTokens: string;
+    usdPartialTag: string;
+    pricedOfMatchedSuffix: string;
+    unpricedModelsPrefix: string;
+    estimatedModelsPrefix: string;
+    caveatZeroWithTokens: string;
+    caveatEstimated: string;
+    caveatStoredCost: string;
+    caveatFallbackModel: string;
+    caveatScope: string;
+    detailsSummary: string;
+    reportFileLabel: string;
+    activityRangeLabel: string;
+    unmatchedSectionTitle: string;
+    otherSourcesTitle: string;
+    otherSourcesNote: string;
+    invalidRowsLabel: string;
+    duplicateKeysLabel: string;
+    extraReportRowsLabel: string;
+    unmatchedReasons: Record<CcusageUnmatchedReason, string>;
+    rowCostStates: Record<CcusageRowCostState, string>;
+    sortLabel: string;
+    sortDefault: string;
+    sortOpenChecksFirst: string;
+    openCheckBadge: string;
+    noSpendBadge: string;
+    sharedSessionBadge: string;
+    caseSpendTitle: string;
+    caseSpendNone: string;
+    sharedSpendWarning: string;
+    sharedAcrossGroups: string;
+    sharedAcrossBranches: string;
+    sharedAcrossProjects: string;
+    caseResultsLabel: string;
+    caseGitContextLabel: string;
+    caseGitUnknown: string;
+    caseLimitReasonLabel: string;
+    caseLimitUncommitted: string;
+    caseLimitPerReport: string;
+    caseLimitBranchAmbiguity: string;
+    caseLimitPartialPricing: string;
+    caseLimitZeroWithTokens: string;
+    sessionCol: string;
+    tokensCol: string;
+    usdCol: string;
+    modelsCol: string;
+    evidenceCol: string;
+    onlyReportTitle: string;
+    onlyReportBody: string;
+    onlyReportSupportedRows: string;
+    onlyReportOtherRows: string;
+    onlyReportInvalidRows: string;
+    pickerTitle: string;
+    pickerNote: string;
+    pickerUse: string;
+    pickerCancel: string;
+    pickerValidRowsSuffix: string;
+    errorTitle: string;
+    previousKeptPrefix: string;
+    noPreviousActive: string;
+    dismissNotice: string;
+    commandHintPrefix: string;
+    errorCodes: Record<CcusageParseErrorCode, string>;
+    shapeHints: Record<CcusageDetectedShape, string>;
+  };
+  proInterest: {
+    toggleLabel: string;
+    plannedTag: string;
+    heading: string;
+    description: string;
+    mockupBadge: string;
+    mockupTitle: string;
+    mockupLines: string[];
+    priceAnchor: string;
+    honestNotice: string;
+    workflowLabel: string;
+    workflowOptions: {
+      detectNew: string;
+      priorityQueue: string;
+      handoffDiff: string;
+    };
+    willingnessLabel: string;
+    willingnessOptions: {
+      unspecified: string;
+      consider: string;
+      lower: string;
+      freeOnly: string;
+    };
+    emailLabel: string;
+    copyEmail: string;
+    copiedEmail: string;
+    previewLabel: string;
+    previewAriaLabel: string;
+    copyText: string;
+    copiedText: string;
+    manualSelectFallback: string;
+    textHeader: string;
+    textWorkflowPrefix: string;
+    textWorkflowNone: string;
+    textWillingnessPrefix: string;
+    textFooterNote: string;
   };
 }

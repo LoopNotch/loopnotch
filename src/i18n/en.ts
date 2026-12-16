@@ -170,10 +170,15 @@ export const en: Dictionary = {
   topBar: {
     toggleNavLabel: 'Command list',
     demoProjectName: 'Atlas',
+    demoTutorialName: 'Priority tutorial',
     demoTitle: 'Fictional Atlas project logs',
+    demoTutorialTitle: 'Fictional multi-task priority tutorial with toggleable ccusage spend',
     newReport: 'New report',
     importShort: 'Import',
     importWideSuffix: ' logs',
+    ccusageShort: 'ccusage',
+    ccusageWideSuffix: ' spend',
+    ccusageActiveShort: 'ccusage active',
     helpLabel: 'How to read the report',
   },
   caseList: {
@@ -377,12 +382,15 @@ export const en: Dictionary = {
       opencode: 'OpenCode — JSON export with info and messages[].parts (bash/shell tools).',
       antigravity: 'Antigravity — transcript.jsonl or transcript_full.jsonl (single and multi-tool run_command turns).',
     },
+    ccusageTitle: 'Optional ccusage spend import (tested with ccusage 20.1.3)',
+    ccusageBody:
+      'Optionally import a unified JSON export produced locally by `ccusage session --offline --json` (or with `--no-cost`). Spend linking applies only to Claude Code and Codex sessions matched by explicit session ID; OpenCode and Antigravity continue working for regular log analysis without spend linking. LoopNotch does not embed ccusage or pricing tables and never runs local commands.',
     limitsNote: 'Batch limits',
     limitationsTitle: 'Honest limitations',
     limitations: [
       'Only shell commands from supported records are analyzed; non-shell tool calls and file contents are not directly inspected.',
       'A passing check does not guarantee the entire task is done, especially if uncommitted changes exist.',
-      'LoopNotch does not estimate money, tokens, or wasted time.',
+      'Optional ccusage totals are shown strictly per loaded report for matched Claude Code and Codex sessions only; LoopNotch does not embed pricing tables and cannot report full history, subscription charges, remaining limits, per-test cost, or proven savings.',
       'If command output is empty or truncated in logs, exact error matching cannot be confirmed.',
     ],
     privacyTitle: 'Privacy & security',
@@ -453,5 +461,215 @@ export const en: Dictionary = {
     errorClusterMany: 'error groups',
     readingFilePrefix: 'Reading file',
     readingFileOf: 'of',
+    tokenShort: 'tok',
+  },
+  logPathsHelp: {
+    summaryTitle: 'Where to find logs?',
+    noHomeFolderNote:
+      'LoopNotch never asks for access to your entire home folder. Pick only the session files you want to inspect.',
+    customPathsCaveat:
+      'Note: custom directories (such as $CODEX_HOME, custom config roots, or archived Codex sessions) may differ from these defaults.',
+    codexArchivedLabel: 'Archived sessions',
+    codexArchivedUnix: '~/.codex/archived_sessions/rollout-*.jsonl',
+    codexArchivedWindows: '%USERPROFILE%\\.codex\\archived_sessions\\rollout-*.jsonl',
+    claudeProjectNote:
+      'Each <project> folder matches a workspace path and contains per-session *.jsonl files.',
+    otherAgentsNote:
+      'OpenCode JSON exports and Antigravity transcripts (experimental) also work for regular log analysis.',
+  },
+  ccusage: {
+    addSpendAction: 'Add ccusage spend',
+    replaceReportAction: 'Replace report',
+    removeReportAction: 'Remove report',
+    chooseFileAction: 'Choose ccusage JSON',
+    atlasDemoAction: 'Atlas demo',
+    tutorialDemoAction: 'Priority tutorial (fictional)',
+    tutorialDemoButtonTitle:
+      'Open fictional two-task tutorial to compare priority before and after adding ccusage spend',
+    enableFictionalAction: 'Enable fictional ccusage',
+    disableFictionalAction: 'Disable fictional ccusage',
+    fictionalBadge: 'Fictional example',
+    tutorialBannerOn:
+      'Fictional example: two independent open tasks (CSV export vs Checkout auth). Toggle fictional ccusage off or switch order to compare which open check rises first.',
+    tutorialBannerOff:
+      'Fictional example (ccusage disabled): showing default log-only order. Enable fictional ccusage to see how token spend reorders the two open tasks without changing error severity.',
+    commandSectionTitle: 'Add spend from ccusage (optional)',
+    commandSectionIntro:
+      'Optional & free. Generate a unified session JSON locally with an already installed ccusage (verified with v20.1.3), then drop or select it here. Linking applies to Claude Code and Codex.',
+    freeFilenameWarning:
+      'The shell redirect creates a new file — choose a free filename so you do not overwrite existing data.',
+    standardCommandLabel: 'Tokens and USD estimates',
+    noCostCommandLabel: 'Tokens only (no USD estimates)',
+    copyCommand: 'Copy',
+    copiedCommand: 'Command copied to clipboard.',
+    mixedBatchHint:
+      'You can drop or select logs and a ccusage JSON in any order, or together in one batch.',
+    stripTitle: 'ccusage spend',
+    perLoadedReport: 'per loaded report',
+    matchedSessionsLabel: 'Matched sessions',
+    tokensLabel: 'Tokens',
+    usdLabel: 'USD estimate',
+    usdOmitted: 'Omitted (--no-cost)',
+    usdUnpriced: 'No pricing',
+    usdZeroWithTokens: '$0.00 (display / no stored cost)',
+    usdPartialTag: 'Partial',
+    pricedOfMatchedSuffix: 'priced',
+    unpricedModelsPrefix: 'Unpriced models',
+    estimatedModelsPrefix: 'Estimated pricing models',
+    caveatZeroWithTokens:
+      'ccusage reported $0 with non-zero tokens (for example, display mode when logs have no stored cost). Rely on token counts instead.',
+    caveatEstimated: 'Includes estimated pricing reported by ccusage.',
+    caveatStoredCost: 'Includes stored cost values recorded inside session logs.',
+    caveatFallbackModel: 'Includes a fallback model assumption reported by ccusage.',
+    caveatScope:
+      'Counts each matched session once for the selected logs only. Does not represent full history, subscription billing, remaining limits, per-test cost, or proven savings.',
+    detailsSummary: 'Details, skipped & other sources',
+    reportFileLabel: 'Report file',
+    activityRangeLabel: 'Report activity range',
+    unmatchedSectionTitle: 'Unmatched sessions in selected logs',
+    otherSourcesTitle: 'Ignored rows from other sources in report',
+    otherSourcesNote:
+      'Regular log analysis continues working for OpenCode, Antigravity, and other tools; spend linking is only available for Claude Code and Codex.',
+    invalidRowsLabel: 'Isolated invalid rows in report',
+    duplicateKeysLabel: 'Ambiguous duplicate session keys in report',
+    extraReportRowsLabel: 'Other Claude/Codex rows in report outside selected logs',
+    unmatchedReasons: {
+      not_in_report: 'Not present in loaded ccusage report (filtered period, older export, or renamed Claude file)',
+      unsupported_agent: 'Other source (OpenCode / Antigravity — log analysis only, no spend link)',
+      fallback_file_hash: 'No explicit session ID in log (file-hash fallback cannot be linked automatically)',
+      missing_explicit_id: 'Explicit session ID origin not available',
+      invalid_session_id: 'Session ID did not match a verified full ID / Codex UUID format',
+      conflicting_log_files: 'Conflicting log files share the same session ID (not assigned)',
+      duplicate_export_row: 'Ambiguous duplicate session rows in ccusage report (not assigned)',
+    },
+    rowCostStates: {
+      priced: 'Priced',
+      partial_unpriced: 'Partial pricing',
+      unpriced: 'No pricing',
+      omitted: 'Omitted (--no-cost)',
+      zero_with_tokens: '$0 with tokens (display / unstored)',
+    },
+    sortLabel: 'Order',
+    sortDefault: 'Default order',
+    sortOpenChecksFirst: 'Open-check sessions first',
+    openCheckBadge: 'Open check',
+    noSpendBadge: 'No spend',
+    sharedSessionBadge: 'Shared session',
+    caseSpendTitle: 'Session spend (per loaded ccusage report)',
+    caseSpendNone:
+      'No matched Claude Code or Codex ccusage session for this command.',
+    sharedSpendWarning:
+      'Shared session spend: at least one session below also ran other commands, checks, or branches. Spend belongs to the entire session and is not split per check.',
+    sharedAcrossGroups: 'Shared across commands',
+    sharedAcrossBranches: 'Spans multiple branches',
+    sharedAcrossProjects: 'Spans multiple projects',
+    caseResultsLabel: 'Command results',
+    caseGitContextLabel: 'Known Git context',
+    caseGitUnknown: 'Branch and commit were not recorded in these logs.',
+    caseLimitReasonLabel: 'Why this conclusion is limited',
+    caseLimitUncommitted:
+      'Uncommitted local changes outside the selected logs cannot be ruled out.',
+    caseLimitPerReport:
+      'Spend reflects only the loaded ccusage report and may be filtered or out of date.',
+    caseLimitBranchAmbiguity:
+      'Passing run happened on another branch or without recorded branch metadata.',
+    caseLimitPartialPricing:
+      'Some models in matched sessions have missing pricing; partial USD is not a full total.',
+    caseLimitZeroWithTokens:
+      'ccusage reported $0 despite non-zero tokens (for example, display mode without stored cost).',
+    sessionCol: 'Session',
+    tokensCol: 'Tokens',
+    usdCol: 'USD',
+    modelsCol: 'Models',
+    evidenceCol: 'Evidence',
+    onlyReportTitle: 'ccusage report loaded — add session logs to match',
+    onlyReportBody:
+      'Your unified ccusage report is active in tab memory. Import or drop Codex or Claude Code JSONL logs to match spend with checks and repeated errors.',
+    onlyReportSupportedRows: 'Claude/Codex rows',
+    onlyReportOtherRows: 'Ignored other-source rows',
+    onlyReportInvalidRows: 'Isolated invalid rows',
+    pickerTitle: 'Multiple ccusage reports selected — choose one active report',
+    pickerNote:
+      'Only one ccusage report can be active at a time. LoopNotch never sums separate reports together.',
+    pickerUse: 'Use this report',
+    pickerCancel: 'Keep current state',
+    pickerValidRowsSuffix: 'Claude/Codex rows',
+    errorTitle: 'ccusage report was not applied',
+    previousKeptPrefix: 'Previous active report remains loaded:',
+    noPreviousActive: 'No ccusage report is active; your log analysis is unchanged.',
+    dismissNotice: 'Dismiss',
+    commandHintPrefix: 'Expected unified report command:',
+    errorCodes: {
+      file_too_large: 'File exceeds the 32 MiB limit.',
+      empty_file: 'File is empty.',
+      invalid_encoding: 'File is not valid UTF-8 text.',
+      invalid_json: 'JSON is malformed and could not be parsed.',
+      not_an_object: 'Expected a JSON object at the top level.',
+      unsupported_shape: 'This JSON is not a unified ccusage session[] report.',
+    },
+    shapeHints: {
+      unified_session: '',
+      focused_sessions:
+        'Detected a per-tool sessions[] report instead of the unified session[] export.',
+      session_detail_entries:
+        'Detected a single-session entries[] detail report instead of the unified session[] export.',
+      codex_detail:
+        'Detected a single-session Codex detail object instead of the unified session[] export.',
+      time_report:
+        'Detected a daily/weekly/monthly/blocks report instead of a session[] report.',
+      unknown_format:
+        'JSON format was not recognized as a unified ccusage session[] export.',
+    },
+  },
+  proInterest: {
+    toggleLabel: 'Interested in automatic review?',
+    plannedTag: 'Planned',
+    heading: 'Planned local Pro helper for repeat reviews',
+    description:
+      'With your permission, a separate local helper would scan a chosen project for new agent sessions and summarize what changed since your last review.',
+    mockupBadge: 'Mockup on fictional data',
+    mockupTitle: 'Illustrative preview (fictional project)',
+    mockupLines: [
+      'fictional-shop · since last review (10:15): +2 new sessions (Codex, Claude Code)',
+      'Open check: pytest tests/test_checkout.py — still failing on feat/example · +18,400 tok',
+      'Resolved on same branch: npm run typecheck — passed at commit a1b2c3d',
+    ],
+    priceAnchor:
+      'Preliminary early personal license reference: 1 490 ₽ in RF or $19 for available international markets, one-time.',
+    honestNotice:
+      'This helper is planned only and is not built yet. No charges now, pricing is preliminary, and international payment acceptance is not yet confirmed. All Free features remain completely unrestricted.',
+    workflowLabel: 'Which capability would matter to you? (optional)',
+    workflowOptions: {
+      detectNew:
+        'Find new sessions in a chosen project and show what changed since the last review',
+      priorityQueue:
+        'Keep open checks ordered by session token spend automatically',
+      handoffDiff:
+        'Prepare a short delta summary for the next agent',
+    },
+    willingnessLabel:
+      'Readiness to consider the stated reference price (optional — not a commitment to buy)',
+    willingnessOptions: {
+      unspecified: 'Not specified',
+      consider: 'Willing to consider the stated reference price',
+      lower: 'Interested, but only at a lower price',
+      freeOnly: 'Prefer Free manual workflow only',
+    },
+    emailLabel: 'Send voluntarily from your own email client to:',
+    copyEmail: 'Copy email',
+    copiedEmail: 'Email address copied to clipboard.',
+    previewLabel: 'Short interest text (contains no logs, paths, or session metadata)',
+    previewAriaLabel: 'Voluntary Pro interest text to copy and send by email',
+    copyText: 'Copy text',
+    copiedText:
+      'Text copied to clipboard for voluntary emailing — nothing was sent automatically.',
+    manualSelectFallback:
+      'Clipboard access was restricted. The text is selected — copy it manually (Ctrl+C / Cmd+C). Nothing was sent automatically.',
+    textHeader: 'LoopNotch 0.4.0 — interest in planned local automatic review helper',
+    textWorkflowPrefix: 'Useful actions',
+    textWorkflowNone: 'Not specified',
+    textWillingnessPrefix: 'Price reference feedback',
+    textFooterNote:
+      '(Voluntary feedback only; no logs or session metadata included; not a purchase order.)',
   },
 };

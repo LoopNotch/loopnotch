@@ -6,7 +6,7 @@ import {
   parseJsonObject,
   parseTimestamp,
 } from '../core/normalize';
-import type { RunEvent, RunStatus, StatusReason } from '../core/types';
+import type { RunEvent, RunStatus, SessionIdSource, StatusReason } from '../core/types';
 import type { AdapterStreamResult, JsonlAdapterParser } from './codex';
 
 const TASK_ID_RE = /task id:\s*([^\s\n]+)/i;
@@ -15,6 +15,8 @@ interface PendingAntigravityCall {
   isRunCommand: true;
   valid: boolean;
   sessionId: string;
+  rawSessionId: string | null;
+  sessionIdSource: SessionIdSource;
   cwd: string;
   cmd: string;
   startedAt: number;
@@ -155,6 +157,9 @@ export function createAntigravityParser(
       const baseEvent = {
         agent: 'Antigravity' as const,
         sessionId: `Antigravity/${call.sessionId}`,
+        rawSessionId: call.rawSessionId,
+        sessionIdSource: call.sessionIdSource,
+        fileHash,
         callId: call.callId,
         cwd: call.cwd,
         cmd: call.cmd,
@@ -349,10 +354,12 @@ export function createAntigravityParser(
             : typeof args.cwd === 'string'
               ? args.cwd
               : '';
-        const sid =
+        const explicitSid =
           typeof record.conversation_id === 'string' && record.conversation_id.trim()
             ? record.conversation_id.trim()
-            : fileHash;
+            : null;
+        const sid = explicitSid ?? fileHash;
+        const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
         const callId =
           calls.length === 1
             ? `step${stepIndex}@L${lineNumber}`
@@ -362,6 +369,8 @@ export function createAntigravityParser(
           isRunCommand: true,
           valid: Boolean(cmd) && Number.isFinite(startedAt),
           sessionId: sid,
+          rawSessionId: explicitSid,
+          sessionIdSource,
           cwd: rawCwd.trim(),
           cmd,
           startedAt: Number.isFinite(startedAt) ? startedAt : 0,

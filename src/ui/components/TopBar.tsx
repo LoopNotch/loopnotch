@@ -5,14 +5,16 @@ import {
   formatFiles,
   formatRuns,
   formatSessions,
+  type DemoMode,
   type ThemeMode,
 } from '../utils';
 import { MoonIcon, SunIcon, UploadIcon } from './Icons';
 import { Mark, Wordmark } from './Marks';
 
 interface TopBarProps {
-  isDemo: boolean;
+  demoMode: DemoMode;
   fileCount: number;
+  hasCcusage: boolean;
   report: AnalysisReport;
   loadingStatus: string | null;
   theme: ThemeMode;
@@ -21,6 +23,7 @@ interface TopBarProps {
   onToggleTheme: () => void;
   onToggleLocale: () => void;
   onOpenImport: () => void;
+  onOpenCcusageImport: () => void;
   onOpenContextDrawer: () => void;
   onOpenHelp: () => void;
   onShowCases: () => void;
@@ -28,8 +31,9 @@ interface TopBarProps {
 }
 
 export function TopBar({
-  isDemo,
+  demoMode,
   fileCount,
+  hasCcusage,
   report,
   loadingStatus,
   theme,
@@ -38,11 +42,26 @@ export function TopBar({
   onToggleTheme,
   onToggleLocale,
   onOpenImport,
+  onOpenCcusageImport,
   onOpenContextDrawer,
   onOpenHelp,
   onShowCases,
   casesOpen,
 }: TopBarProps) {
+  const isDemo = demoMode !== 'none';
+  const scopeName =
+    loadingStatus ||
+    (demoMode === 'priority_tutorial'
+      ? dict.topBar.demoTutorialName
+      : demoMode === 'atlas'
+        ? dict.topBar.demoProjectName
+        : fileCount
+          ? formatFiles(fileCount, dict, locale)
+          : dict.topBar.newReport);
+  const demoTitle =
+    demoMode === 'priority_tutorial'
+      ? dict.topBar.demoTutorialTitle
+      : dict.topBar.demoTitle;
   const themeName =
     theme === 'system'
       ? dict.app.themeSystem
@@ -72,17 +91,8 @@ export function TopBar({
       <div className="bar-body">
         <div className="scope" role="status">
           <Mark name="folder" size={18} />
-          <strong>
-            {loadingStatus ||
-              (isDemo
-                ? dict.topBar.demoProjectName
-                : fileCount
-                  ? formatFiles(fileCount, dict, locale)
-                  : dict.topBar.newReport)}
-          </strong>
-          {isDemo && (
-            <small title={dict.topBar.demoTitle}>{dict.caseDetail.demoTag}</small>
-          )}
+          <strong>{scopeName}</strong>
+          {isDemo && <small title={demoTitle}>{dict.caseDetail.demoTag}</small>}
           {!loadingStatus && report.totalRuns > 0 && (
             <span className="scope-count">
               {formatSessions(report.sessionCount, dict, locale)} ·{' '}
@@ -133,6 +143,21 @@ export function TopBar({
             )}
           </button>
           <span className="tool-divider" />
+          <button
+            type="button"
+            className={`btn ccusage-top-btn${hasCcusage ? ' is-active-cc' : ''}`}
+            aria-label={dict.ccusage.addSpendAction}
+            onClick={onOpenCcusageImport}
+            title={dict.ccusage.addSpendAction}
+          >
+            <Mark name="coins" size={16} />
+            <span>
+              {hasCcusage ? dict.topBar.ccusageActiveShort : dict.topBar.ccusageShort}
+              {!hasCcusage && (
+                <span className="wide-label">{dict.topBar.ccusageWideSuffix}</span>
+              )}
+            </span>
+          </button>
           <button
             type="button"
             className="btn context-btn"

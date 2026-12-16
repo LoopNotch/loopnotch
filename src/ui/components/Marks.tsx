@@ -23,6 +23,8 @@ const strokes = {
     'M5 4H19a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M9 4v16',
   right: 'M3 12h17m-7-7 7 7-7 7',
   monitor: 'M4 4h16q2 0 2 2v10H2V6q0-2 2-2 M12 16v4 M7 20h10',
+  coins: 'M12 6c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3 M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6 M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6',
+  sort: 'M4 7h12 M4 12h9 M4 17h6 M17 10v9 m-3-3 3 3 3-3',
 };
 export function Mark({
   name,
@@ -65,7 +67,7 @@ export function Wordmark({ tagline }: { tagline?: string }) {
         <path d="m10 22 12-12" />
       </svg>
       <strong>LoopNotch</strong>
-      <small>0.3.1</small>
+      <small>0.4.0</small>
     </div>
   );
 }

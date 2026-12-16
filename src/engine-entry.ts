@@ -1,8 +1,26 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { parseBatch, parseLogContent } from './adapters/index';
+import {
+  aggregateMatchedSessions,
+  buildSessionMatchKey,
+  CCUSAGE_VERIFIED_VERSION,
+  detectCcusageCandidate,
+  formatTokenCount,
+  formatUsd,
+  isOpenVerificationGroup,
+  matchCcusageToReport,
+  normalizeCcusageAgent,
+  normalizeClaudeSessionId,
+  normalizeCodexSessionId,
+  normalizeLogAgentForCcusage,
+  normalizeSessionId,
+  parseCcusageContent,
+  sortGroupsWithCcusage,
+} from './ccusage/index';
 import { analyze, stripRawOutputsForUi } from './core/analyze';
 import type { AgentName, RunEvent, RunStatus, StatusReason } from './core/types';
 import { isVerificationCommand } from './core/verifyCmd';
+import { createAtlasDemoEvents, createPriorityTutorialDemo } from './demo/sampleData';
 import {
   buildCaseFactBundle,
   buildCaseHandoff,
@@ -16,19 +34,36 @@ import {
 } from './handoff/index';
 
 export {
+  aggregateMatchedSessions,
   analyze,
   buildCaseFactBundle,
   buildCaseHandoff,
   buildReportFactBundle,
   buildReportHandoff,
+  buildSessionMatchKey,
+  CCUSAGE_VERIFIED_VERSION,
   copyTextExplicitly,
+  createAtlasDemoEvents,
   createDraftStore,
+  createPriorityTutorialDemo,
+  detectCcusageCandidate,
   detectSecrets,
+  formatTokenCount,
+  formatUsd,
   generateHandoffText,
   getDefaultSelection,
+  isOpenVerificationGroup,
   isVerificationCommand,
+  matchCcusageToReport,
+  normalizeCcusageAgent,
+  normalizeClaudeSessionId,
+  normalizeCodexSessionId,
+  normalizeLogAgentForCcusage,
+  normalizeSessionId,
   parseBatch,
+  parseCcusageContent,
   parseLogContent,
+  sortGroupsWithCcusage,
   stripRawOutputsForUi,
 };
 
@@ -44,6 +79,9 @@ function toCompatEvent(e: RunEvent): CompatEvent {
   return {
     agent: e.agent,
     sid: e.sessionId,
+    rawSessionId: e.rawSessionId ?? null,
+    sessionIdSource: e.sessionIdSource,
+    fileHash: e.fileHash,
     uid: e.callId,
     dir: e.cwd,
     cmd: e.cmd,
@@ -76,7 +114,7 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
     raw.statusReason ??
     (ok === true ? 'exit_zero' : ok === false ? 'exit_nonzero' : 'missing_status');
   const startedAt = raw.startedAt ?? raw.t;
-  return {
+  const ev: RunEvent = {
     agent: (raw.agent ?? 'Codex') as AgentName,
     sessionId: raw.sessionId ?? raw.sid ?? 'compat/session',
     callId: raw.callId ?? raw.uid ?? '',
@@ -101,6 +139,16 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
     gitSource: raw.gitSource ?? null,
     parallelOverlap: raw.parallelOverlap,
   };
+  if (raw.rawSessionId !== undefined) {
+    ev.rawSessionId = raw.rawSessionId;
+  }
+  if (raw.sessionIdSource !== undefined) {
+    ev.sessionIdSource = raw.sessionIdSource;
+  }
+  if (raw.fileHash !== undefined) {
+    ev.fileHash = raw.fileHash;
+  }
+  return ev;
 }
 
 /** Compatibility wrapper for the original Tests.cjs parse(raw, slot) contract. */

@@ -1,13 +1,21 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  formatTokenCount,
+  isOpenVerificationGroup,
+  type CcusageMatchSummary,
+  type CcusageSortMode,
+} from '../../ccusage/index';
 import type { CommandGroup } from '../../core/types';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
   CASE_FILTER_ORDER,
-  type CaseFilterId,
+  formatCcusageUsdSummary,
   formatRuns,
   formatSessions,
   getCaseSafeTitle,
+  type CaseFilterId,
+  type DemoMode,
 } from '../utils';
 import { ShieldLockIcon, StatusIcon, UploadIcon, WarningIcon } from './Icons';
 import { Mark } from './Marks';
@@ -23,15 +31,19 @@ const filterIcons = {
 interface CaseListProps {
   onOpenImport: () => void;
   onLoadDemo: () => void;
+  onLoadTutorialDemo: () => void;
   onClear: () => void;
   multipleProjects: boolean;
   hasData: boolean;
+  demoMode: DemoMode;
   groups: readonly CommandGroup[];
   filteredGroups: readonly CommandGroup[];
   counts: Record<CaseFilterId, number>;
   activeFilter: CaseFilterId;
   selectedKey: string | null;
-  isDemo: boolean;
+  ccusageSummary: CcusageMatchSummary | null;
+  sortMode: CcusageSortMode;
+  onChangeSortMode: (mode: CcusageSortMode) => void;
   customLabels: Record<string, string>;
   locale: Locale;
   dict: Dictionary;
@@ -44,21 +56,26 @@ const PAGE_SIZE = 80;
 export function CaseList({
   onOpenImport,
   onLoadDemo,
+  onLoadTutorialDemo,
   onClear,
   hasData,
   multipleProjects,
+  demoMode,
   groups,
   filteredGroups,
   counts,
   activeFilter,
   selectedKey,
-  isDemo,
+  ccusageSummary,
+  sortMode,
+  onChangeSortMode,
   customLabels,
   locale,
   dict,
   onSelectFilter,
   onSelectCase,
 }: CaseListProps) {
+  const isDemo = demoMode !== 'none';
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
@@ -149,6 +166,33 @@ export function CaseList({
           <kbd>↓</kbd>
         </span>
       </div>
+
+      {ccusageSummary && groups.length > 0 && (
+        <div
+          className="sort-bar"
+          role="group"
+          aria-label={dict.ccusage.sortLabel}
+        >
+          <button
+            type="button"
+            className={`sort-pill${sortMode === 'default' ? ' is-active' : ''}`}
+            aria-pressed={sortMode === 'default'}
+            onClick={() => onChangeSortMode('default')}
+          >
+            {dict.ccusage.sortDefault}
+          </button>
+          <button
+            type="button"
+            className={`sort-pill${sortMode === 'open_checks_first' ? ' is-active' : ''}`}
+            aria-pressed={sortMode === 'open_checks_first'}
+            onClick={() => onChangeSortMode('open_checks_first')}
+          >
+            <Mark name="sort" size={14} />
+            <span>{dict.ccusage.sortOpenChecksFirst}</span>
+          </button>
+        </div>
+      )}
+
       <div
         className="case-list-scroll"
         role="listbox"
@@ -184,6 +228,17 @@ export function CaseList({
                 isDemo,
                 dict
               );
+              const spendLink = ccusageSummary?.byGroupKey[group.key] ?? null;
+              const hasSpend = Boolean(
+                spendLink && spendLink.matchedSessionCount > 0
+              );
+              const usdInfo =
+                hasSpend && spendLink
+                  ? formatCcusageUsdSummary(spendLink, dict)
+                  : null;
+              const isOpenCheck =
+                sortMode === 'open_checks_first' &&
+                isOpenVerificationGroup(group);
 
               return (
                 <button
@@ -224,6 +279,33 @@ export function CaseList({
                       {formatSessions(group.sessionCount, dict, locale)}
                       {multipleProjects && ` · #${group.projectId}`}
                     </span>
+                    {ccusageSummary && (
+                      <span className="case-item-spend">
+                        {isOpenCheck && (
+                          <span className="signal-chip is-warning">
+                            {dict.ccusage.openCheckBadge}
+                          </span>
+                        )}
+                        {hasSpend && spendLink ? (
+                          <span className="case-spend-inline is-mono">
+                            {formatTokenCount(spendLink.totalTokens, locale)}{' '}
+                            {dict.units.tokenShort}
+                            {usdInfo &&
+                              spendLink.usdCoverage === 'full' &&
+                              ` · ${usdInfo.text}`}
+                          </span>
+                        ) : (
+                          <span className="signal-chip is-neutral">
+                            {dict.ccusage.noSpendBadge}
+                          </span>
+                        )}
+                        {hasSpend && spendLink?.hasSharedSession && (
+                          <span className="signal-chip is-neutral">
+                            {dict.ccusage.sharedSessionBadge}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </span>
                 </button>
               );
@@ -256,27 +338,39 @@ export function CaseList({
             <ShieldLockIcon size={16} />
             {dict.caseList.localShort}
           </span>
-          {!isDemo && (
+          <div className="side-demo-actions">
+            {demoMode !== 'atlas' && (
+              <button
+                type="button"
+                className="tool"
+                onClick={onLoadDemo}
+                title={dict.caseList.demoButtonTitle}
+              >
+                {dict.ccusage.atlasDemoAction}
+              </button>
+            )}
+            {demoMode !== 'priority_tutorial' && (
+              <button
+                type="button"
+                className="tool"
+                onClick={onLoadTutorialDemo}
+                title={dict.ccusage.tutorialDemoButtonTitle}
+              >
+                {dict.topBar.demoTutorialName}
+              </button>
+            )}
             <button
               type="button"
-              className="tool"
-              onClick={onLoadDemo}
-              title={dict.caseList.demoButtonTitle}
+              className="tool clear-btn"
+              disabled={!hasData}
+              onClick={onClear}
+              aria-label={dict.actions.clear}
+              title={dict.actions.clear}
             >
-              {dict.actions.demo}
+              <Mark name="bin" size={16} />
+              {dict.actions.clear}
             </button>
-          )}
-          <button
-            type="button"
-            className="tool clear-btn"
-            disabled={!hasData}
-            onClick={onClear}
-            aria-label={dict.actions.clear}
-            title={dict.actions.clear}
-          >
-            <Mark name="bin" size={16} />
-            {dict.actions.clear}
-          </button>
+          </div>
         </div>
       </div>
     </aside>

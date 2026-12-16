@@ -5,7 +5,13 @@ import {
   normalizeErrorOutput,
   parseTimestamp,
 } from '../core/normalize';
-import type { GitMetadataSource, RunEvent, RunStatus, StatusReason } from '../core/types';
+import type {
+  GitMetadataSource,
+  RunEvent,
+  RunStatus,
+  SessionIdSource,
+  StatusReason,
+} from '../core/types';
 import type { AdapterStreamResult, JsonlAdapterParser } from './codex';
 
 const CLAUDE_METADATA_ONLY_TYPES = new Set([
@@ -19,6 +25,8 @@ const CLAUDE_METADATA_ONLY_TYPES = new Set([
 
 interface PendingClaudeCall {
   sessionId: string;
+  rawSessionId: string | null;
+  sessionIdSource: SessionIdSource;
   cwd: string;
   cmd: string;
   startedAt: number;
@@ -118,10 +126,14 @@ export function createClaudeParser(
             continue;
           }
 
-          const sessionId =
+          const explicitSessionId =
             typeof record.sessionId === 'string' && record.sessionId.trim()
               ? record.sessionId.trim()
-              : currentSessionId || fileHash;
+              : currentSessionId || null;
+          const sessionId = explicitSessionId ?? fileHash;
+          const sessionIdSource: SessionIdSource = explicitSessionId
+            ? 'explicit'
+            : 'file_hash';
           const cwd =
             typeof record.cwd === 'string' && record.cwd.trim()
               ? record.cwd.trim()
@@ -139,6 +151,8 @@ export function createClaudeParser(
 
           pending.set(callId, {
             sessionId,
+            rawSessionId: explicitSessionId,
+            sessionIdSource,
             cwd,
             cmd,
             startedAt,
@@ -205,6 +219,9 @@ export function createClaudeParser(
           const ev: RunEvent = {
             agent: 'Claude Code',
             sessionId: `Claude Code/${call.sessionId}`,
+            rawSessionId: call.rawSessionId,
+            sessionIdSource: call.sessionIdSource,
+            fileHash,
             callId: toolUseId,
             cwd: call.cwd,
             cmd: call.cmd,

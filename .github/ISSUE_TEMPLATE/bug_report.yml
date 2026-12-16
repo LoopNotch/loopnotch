@@ -8,7 +8,7 @@ body:
       value: |
         ### ⚠️ Privacy Warning — NEVER paste raw logs or secrets
         LoopNotch is designed to keep your logs local on your machine.
-        **NEVER paste raw AI session logs, real terminal outputs, API keys, tokens, passwords, internal URLs, or private file paths** into this form.
+        **NEVER paste raw AI session logs, raw `ccusage` JSON exports, real terminal outputs, API keys, tokens, passwords, internal URLs, or private file paths** into this form.
         Use only minimal, synthetic/anonymized examples.
 
   - type: dropdown
@@ -20,6 +20,7 @@ body:
         - Claude Code log parser
         - OpenCode log parser
         - Antigravity log parser
+        - ccusage spend import / matching
         - Check freshness / branch detection
         - Handoff summary / secret scanner
         - UI / export / CSP
@@ -40,7 +41,7 @@ body:
     id: version
     attributes:
       label: LoopNotch version
-      placeholder: '0.3.1'
+      placeholder: '0.4.0'
     validations:
       required: true
 

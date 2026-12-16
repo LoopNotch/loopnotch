@@ -7,7 +7,13 @@ import {
   parseJsonObject,
   parseTimestamp,
 } from '../core/normalize';
-import type { GitMetadataSource, RunEvent, RunStatus, StatusReason } from '../core/types';
+import type {
+  GitMetadataSource,
+  RunEvent,
+  RunStatus,
+  SessionIdSource,
+  StatusReason,
+} from '../core/types';
 
 const SHELL_TOOL_NAMES = new Set([
   'exec_command',
@@ -19,6 +25,8 @@ const SHELL_TOOL_NAMES = new Set([
 
 interface PendingCodexCall {
   sessionId: string;
+  rawSessionId: string | null;
+  sessionIdSource: SessionIdSource;
   cwd: string;
   cmd: string;
   startedAt: number;
@@ -253,11 +261,16 @@ export function createCodexParser(
             ? normalizeErrorOutput(item.aggregated_output)
             : '';
         const ref = `Строка ${lineNumber}`;
-        const sid = currentSessionId || fileHash;
+        const explicitSid = currentSessionId || null;
+        const sid = explicitSid ?? fileHash;
+        const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
 
         const ev: RunEvent = {
           agent: 'Codex',
           sessionId: `Codex/${sid}`,
+          rawSessionId: explicitSid,
+          sessionIdSource,
+          fileHash,
           callId,
           cwd,
           cmd,
@@ -319,8 +332,11 @@ export function createCodexParser(
               ? args.cwd.trim()
               : currentCwd;
 
+        const explicitSid = currentSessionId || null;
         pending.set(callId, {
-          sessionId: currentSessionId || fileHash,
+          sessionId: explicitSid ?? fileHash,
+          rawSessionId: explicitSid,
+          sessionIdSource: explicitSid ? 'explicit' : 'file_hash',
           cwd: workdir,
           cmd,
           startedAt,
@@ -349,8 +365,11 @@ export function createCodexParser(
             ? action.working_directory.trim()
             : currentCwd;
 
+        const explicitSid = currentSessionId || null;
         pending.set(callId, {
-          sessionId: currentSessionId || fileHash,
+          sessionId: explicitSid ?? fileHash,
+          rawSessionId: explicitSid,
+          sessionIdSource: explicitSid ? 'explicit' : 'file_hash',
           cwd: workdir,
           cmd,
           startedAt,
@@ -387,6 +406,9 @@ export function createCodexParser(
         const ev: RunEvent = {
           agent: 'Codex',
           sessionId: `Codex/${call.sessionId}`,
+          rawSessionId: call.rawSessionId,
+          sessionIdSource: call.sessionIdSource,
+          fileHash,
           callId,
           cwd: call.cwd,
           cmd: call.cmd,

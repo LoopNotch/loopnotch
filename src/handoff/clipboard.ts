@@ -2,7 +2,10 @@
 import type { Locale } from '../i18n/index';
 import type { ClipboardResult } from './types';
 
-function selectTextarea(textareaEl: HTMLTextAreaElement | null | undefined, length: number): void {
+function selectTextarea(
+  textareaEl: HTMLTextAreaElement | HTMLInputElement | null | undefined,
+  length: number
+): void {
   if (!textareaEl) return;
   try {
     if (typeof textareaEl.focus === 'function') {
@@ -33,9 +36,11 @@ function manualSelectMessage(locale: Locale): string {
 
 export async function copyTextExplicitly(
   text: string,
-  textareaEl?: HTMLTextAreaElement | null,
-  locale: Locale = 'ru'
+  textareaEl?: HTMLTextAreaElement | HTMLInputElement | null,
+  locale: Locale = 'ru',
+  customSuccessMessage?: string
 ): Promise<ClipboardResult> {
+  const okMessage = customSuccessMessage ?? successMessage(locale);
   if (
     typeof navigator !== 'undefined' &&
     navigator.clipboard &&
@@ -46,7 +51,7 @@ export async function copyTextExplicitly(
       return {
         ok: true,
         method: 'clipboard_api',
-        message: successMessage(locale),
+        message: okMessage,
       };
     } catch {
       // Fall through to execCommand fallback
@@ -62,7 +67,7 @@ export async function copyTextExplicitly(
         return {
           ok: true,
           method: 'exec_command',
-          message: successMessage(locale),
+          message: okMessage,
         };
       }
     } catch {

@@ -2,25 +2,22 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { LIMITS } from '../../core/types';
 import type { Dictionary, Locale } from '../../i18n/index';
-import { formatBytes, formatFiles } from '../utils';
-import { CloseIcon, WarningIcon } from './Icons';
-import { AgentGlyph } from './Marks';
-
-type OsKey = 'macos' | 'linux' | 'windows';
-
-const OS_KEYS: readonly OsKey[] = ['macos', 'linux', 'windows'] as const;
-
-function detectInitialOs(): OsKey {
-  if (typeof navigator === 'undefined') return 'linux';
-  const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
-  if (ua.includes('win')) return 'windows';
-  if (ua.includes('mac')) return 'macos';
-  return 'linux';
-}
+import {
+  detectInitialOs,
+  formatBytes,
+  formatFiles,
+  OS_KEYS,
+  type OsKey,
+} from '../utils';
+import { CcusageCommandsBox } from './CcusageCommandsBox';
+import { CloseIcon, ShieldLockIcon, WarningIcon } from './Icons';
+import { AgentGlyph, Mark } from './Marks';
 
 interface ImportModalProps {
   isOpen: boolean;
+  initialFocus: 'logs' | 'ccusage';
   hasExistingUserFiles: boolean;
+  hasActiveCcusage: boolean;
   initialJoinMode: boolean;
   locale: Locale;
   dict: Dictionary;
@@ -29,18 +26,24 @@ interface ImportModalProps {
     files: File[],
     options: { addToExisting: boolean; joinAsSingleProject: boolean }
   ) => void;
+  onImportCcusageFiles: (files: File[]) => void;
 }
 
 export function ImportModal({
   isOpen,
+  initialFocus,
   hasExistingUserFiles,
+  hasActiveCcusage,
   initialJoinMode,
   locale,
   dict,
   onClose,
   onImportFiles,
+  onImportCcusageFiles,
 }: ImportModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const ccusageInputRef = useRef<HTMLInputElement | null>(null);
+  const ccusageDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const [addToExisting, setAddToExisting] = useState(hasExistingUserFiles);
   const [joinAsSingleProject, setJoinAsSingleProject] =
     useState(initialJoinMode);
@@ -50,8 +53,14 @@ export function ImportModal({
     if (isOpen) {
       setAddToExisting(hasExistingUserFiles);
       setJoinAsSingleProject(initialJoinMode);
+      if (initialFocus === 'ccusage' && ccusageDetailsRef.current) {
+        ccusageDetailsRef.current.open = true;
+        requestAnimationFrame(() => {
+          ccusageDetailsRef.current?.scrollIntoView({ block: 'end' });
+        });
+      }
     }
-  }, [isOpen, hasExistingUserFiles, initialJoinMode]);
+  }, [isOpen, initialFocus, hasExistingUserFiles, initialJoinMode]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -69,11 +78,24 @@ export function ImportModal({
     fileInputRef.current?.click();
   };
 
+  const handleChooseCcusageClick = () => {
+    ccusageInputRef.current?.click();
+  };
+
   const handleFilesSelected = (e: Event) => {
     const input = e.currentTarget as HTMLInputElement;
     const picked = input.files ? Array.from(input.files) : [];
     input.value = '';
     importSelection(picked);
+  };
+
+  const handleCcusageFilesSelected = (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const picked = input.files ? Array.from(input.files) : [];
+    input.value = '';
+    if (picked.length === 0) return;
+    onClose();
+    onImportCcusageFiles(picked);
   };
 
   const importSelection = (picked: File[]) => {
@@ -108,6 +130,11 @@ export function ImportModal({
     },
   ];
 
+  const codexArchivedPath =
+    selectedOs === 'windows'
+      ? dict.logPathsHelp.codexArchivedWindows
+      : dict.logPathsHelp.codexArchivedUnix;
+
   const limitsSummary =
     locale === 'en'
       ? `Up to ${formatFiles(LIMITS.MAX_FILES, dict, locale)} (${dict.importModal.limitsNote}) · ${formatBytes(LIMITS.MAX_FILE_BYTES, dict)} per file · ${formatBytes(LIMITS.MAX_TOTAL_BYTES, dict)} total`
@@ -122,6 +149,14 @@ export function ImportModal({
         hidden
         accept=".jsonl,.json,.ndjson"
         onChange={handleFilesSelected}
+      />
+      <input
+        ref={ccusageInputRef}
+        type="file"
+        multiple
+        hidden
+        accept=".json"
+        onChange={handleCcusageFilesSelected}
       />
 
       {isOpen && (
@@ -155,6 +190,10 @@ export function ImportModal({
 
             <div className="modal-body">
               <p>{dict.importModal.intro}</p>
+              <p className="log-paths-privacy">
+                <ShieldLockIcon size={14} />
+                <span>{dict.logPathsHelp.noHomeFolderNote}</span>
+              </p>
 
               <div className="os-tabs-bar">
                 <span className="field-label">{dict.importModal.osTabsLabel}</span>
@@ -188,6 +227,12 @@ export function ImportModal({
                     <span>
                       <span>{info.desc}</span>
                       <code className="os-path-code">{info[selectedOs]}</code>
+                      {key === 'codex' && (
+                        <small>
+                          {dict.logPathsHelp.codexArchivedLabel}:{' '}
+                          <code>{codexArchivedPath}</code>
+                        </small>
+                      )}
                       {info.experimentalNote && (
                         <small>{info.experimentalNote}</small>
                       )}
@@ -196,6 +241,9 @@ export function ImportModal({
                 ))}
               </ul>
 
+              <p className="muted-text small-note">
+                {dict.logPathsHelp.customPathsCaveat}
+              </p>
               <p className="muted-text small-note">{limitsSummary}</p>
 
               {hasExistingUserFiles && (
@@ -226,11 +274,48 @@ export function ImportModal({
                   <span>{dict.importModal.joinWarning}</span>
                 </div>
               )}
+
+              <details
+                ref={ccusageDetailsRef}
+                className="cc-modal-section"
+                open={initialFocus === 'ccusage'}
+              >
+                <summary className="cc-modal-summary">
+                  <Mark name="coins" size={16} />
+                  <span>{dict.ccusage.commandSectionTitle}</span>
+                  <Mark name="next" size={15} />
+                </summary>
+                <div className="cc-modal-body">
+                  <p className="small-note">{dict.ccusage.commandSectionIntro}</p>
+                  <CcusageCommandsBox locale={locale} dict={dict} compact />
+                  <p className="small-note">{dict.ccusage.mixedBatchHint}</p>
+                  <div className="cc-modal-actions">
+                    <button
+                      type="button"
+                      className="btn btn-accent-outline btn-sm"
+                      onClick={handleChooseCcusageClick}
+                    >
+                      {hasActiveCcusage
+                        ? dict.ccusage.replaceReportAction
+                        : dict.ccusage.chooseFileAction}
+                    </button>
+                  </div>
+                </div>
+              </details>
             </div>
 
             <div className="modal-footer">
               <button type="button" className="btn btn-ghost" onClick={onClose}>
                 {dict.actions.cancel}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={handleChooseCcusageClick}
+              >
+                {hasActiveCcusage
+                  ? dict.ccusage.replaceReportAction
+                  : dict.ccusage.addSpendAction}
               </button>
               <button
                 type="button"

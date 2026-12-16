@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+import type { CcusageMatchSummary } from '../../ccusage/index';
 import { LIMITS, type CommandGroup } from '../../core/types';
 import type { DraftStore } from '../../handoff/index';
 import type { Dictionary, Locale } from '../../i18n/index';
@@ -15,14 +16,18 @@ import {
   getStatusTone,
 } from '../utils';
 import { CaseHandoffPanel } from './CaseHandoffPanel';
+import { CaseSpendSection } from './CaseSpendSection';
 import { StatusIcon, WarningIcon } from './Icons';
+import { LogPathsHelp } from './LogPathsHelp';
 import { AgentGlyph, Mark } from './Marks';
 import { Timeline } from './Timeline';
 
 interface CaseDetailProps {
   group: CommandGroup | null;
   hasAnyGroups: boolean;
+  hasActiveCcusageWithoutLogs: boolean;
   isDemo: boolean;
+  ccusageSummary: CcusageMatchSummary | null;
   draftStore: DraftStore;
   taskGoal: string;
   onTaskGoalChange: (goal: string) => void;
@@ -32,7 +37,9 @@ interface CaseDetailProps {
   locale: Locale;
   dict: Dictionary;
   onOpenImport: () => void;
+  onOpenCcusageImport: () => void;
   onLoadDemo: () => void;
+  onLoadTutorialDemo: () => void;
 }
 
 function renderCodeLines(text: string, isDemo: boolean) {
@@ -63,7 +70,9 @@ function renderCodeLines(text: string, isDemo: boolean) {
 export function CaseDetail({
   group,
   hasAnyGroups,
+  hasActiveCcusageWithoutLogs,
   isDemo,
+  ccusageSummary,
   draftStore,
   taskGoal,
   onTaskGoalChange,
@@ -73,9 +82,19 @@ export function CaseDetail({
   locale,
   dict,
   onOpenImport,
+  onOpenCcusageImport,
   onLoadDemo,
+  onLoadTutorialDemo,
 }: CaseDetailProps) {
   if (!group) {
+    if (!hasAnyGroups && hasActiveCcusageWithoutLogs) {
+      return (
+        <article className="detail-pane is-ccusage-only" aria-live="polite">
+          <LogPathsHelp dict={dict} defaultOpen />
+        </article>
+      );
+    }
+
     return (
       <article className="detail-pane is-empty" aria-live="polite">
         <div className="empty-detail-box">
@@ -102,12 +121,30 @@ export function CaseDetail({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-ghost"
-                  onClick={onLoadDemo}
+                  className="btn"
+                  onClick={onOpenCcusageImport}
                 >
-                  {dict.actions.demo}
+                  <Mark name="coins" size={15} />
+                  <span>{dict.ccusage.addSpendAction}</span>
                 </button>
               </div>
+              <div className="empty-demo-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onLoadDemo}
+                >
+                  {dict.ccusage.atlasDemoAction}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={onLoadTutorialDemo}
+                >
+                  {dict.ccusage.tutorialDemoAction}
+                </button>
+              </div>
+              <LogPathsHelp dict={dict} compact />
             </>
           )}
         </div>
@@ -371,6 +408,16 @@ export function CaseDetail({
             </div>
           </details>
         )
+      )}
+
+      {ccusageSummary && (
+        <CaseSpendSection
+          group={group}
+          link={ccusageSummary.byGroupKey[group.key] ?? null}
+          isFictionalDemo={ccusageSummary.isFictionalDemo}
+          locale={locale}
+          dict={dict}
+        />
       )}
 
       <Timeline runs={group.runs} locale={locale} dict={dict} />

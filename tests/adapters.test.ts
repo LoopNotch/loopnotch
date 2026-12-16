@@ -1095,4 +1095,208 @@ describe('0.3 adapter upgrades', () => {
       ok: null,
     });
   });
+
+  it('records explicit sessionIdSource and fileHash provenance across all four adapters', () => {
+    // 1. Claude Code explicit vs fallback file_hash
+    const claudeExplicit = [
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-explicit-1',
+        cwd: '/proj',
+        timestamp: '2026-12-15T10:00:00Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'pytest' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-explicit-1',
+        timestamp: '2026-12-15T10:00:02Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'c1', is_error: false, content: 'ok' }],
+        },
+      }),
+    ].join('\n');
+    const claudeExplicitRes = parseLogContent(claudeExplicit, 1, 'cl.jsonl');
+    expect(claudeExplicitRes.events[0]).toMatchObject({
+      sessionId: 'Claude Code/cl-explicit-1',
+      rawSessionId: 'cl-explicit-1',
+      sessionIdSource: 'explicit',
+      fileHash: claudeExplicitRes.fileHash,
+    });
+
+    const claudeFallback = claudeExplicit.replace(/"sessionId":"cl-explicit-1",/g, '');
+    const claudeFallbackRes = parseLogContent(claudeFallback, 1, 'cl-no-id.jsonl');
+    expect(claudeFallbackRes.events[0]).toMatchObject({
+      sessionId: `Claude Code/${claudeFallbackRes.fileHash}`,
+      rawSessionId: null,
+      sessionIdSource: 'file_hash',
+      fileHash: claudeFallbackRes.fileHash,
+    });
+
+    // 2. Codex across all 3 call sites (function_call, local_shell_call, CommandExecution) + multi session_meta + fallback
+    const codexAllSites = [
+      // Call before any session_meta -> file_hash fallback
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'pre-meta',
+          arguments: '{"cmd":"echo pre"}',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'pre-meta',
+          output: 'Process exited with code 0\nOutput:\npre',
+        },
+      }),
+      // First session_meta -> function_call + local_shell_call
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: '00000002-1111-4000-8000-111111111112', cwd: '/proj' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:01:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'local_shell_call',
+          call_id: 'lsc-1',
+          action: { command: ['/bin/bash', '-lc', 'echo lsc'], working_directory: '/proj' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:01:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'local_shell_call_output',
+          call_id: 'lsc-1',
+          output: 'Process exited with code 0\nOutput:\nlsc',
+        },
+      }),
+      // Second session_meta -> CommandExecution
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { session_id: '00000004-1111-4000-8000-111111111114', cwd: '/proj' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:02:05Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            id: 'ce-1',
+            type: 'CommandExecution',
+            command: ['/bin/bash', '-lc', 'npm test'],
+            cwd: '/proj',
+            duration: { secs: 1, nanos: 0 },
+            exit_code: 0,
+            aggregated_output: 'ok',
+          },
+        },
+      }),
+    ].join('\n');
+    const codexRes = parseLogContent(codexAllSites, 2, 'codex-multi.jsonl');
+    expect(codexRes.events).toHaveLength(3);
+    expect(codexRes.events[0]).toMatchObject({
+      rawSessionId: null,
+      sessionIdSource: 'file_hash',
+      fileHash: codexRes.fileHash,
+    });
+    expect(codexRes.events[1]).toMatchObject({
+      sessionId: 'Codex/00000002-1111-4000-8000-111111111112',
+      rawSessionId: '00000002-1111-4000-8000-111111111112',
+      sessionIdSource: 'explicit',
+      fileHash: codexRes.fileHash,
+    });
+    expect(codexRes.events[2]).toMatchObject({
+      sessionId: 'Codex/00000004-1111-4000-8000-111111111114',
+      rawSessionId: '00000004-1111-4000-8000-111111111114',
+      sessionIdSource: 'explicit',
+      fileHash: codexRes.fileHash,
+    });
+
+    // 3. OpenCode explicit vs fallback
+    const ocExplicitPayload = {
+      info: { id: 'oc-explicit-1', directory: '/proj' },
+      messages: [
+        {
+          info: { time: { created: 1_700_000_000_000 } },
+          parts: [
+            {
+              type: 'tool',
+              tool: 'bash',
+              callID: 'oc-f1',
+              state: {
+                status: 'completed',
+                input: { command: 'pytest' },
+                metadata: { exit: 0 },
+                time: { start: 1_700_000_000_000, end: 1_700_000_001_000 },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const ocExplicit = parseLogContent(JSON.stringify(ocExplicitPayload), 3, 'oc-explicit.json');
+    const ocFallback = parseLogContent(
+      JSON.stringify({
+        ...ocExplicitPayload,
+        info: { directory: '/proj' },
+      }),
+      3,
+      'oc-fallback.json'
+    );
+    expect(ocExplicit.events[0]).toMatchObject({
+      sessionId: 'OpenCode/oc-explicit-1',
+      rawSessionId: 'oc-explicit-1',
+      sessionIdSource: 'explicit',
+      fileHash: ocExplicit.fileHash,
+    });
+    expect(ocFallback.events[0]).toMatchObject({
+      rawSessionId: null,
+      sessionIdSource: 'file_hash',
+      fileHash: ocFallback.fileHash,
+    });
+
+    // 4. Antigravity explicit vs fallback
+    const agExplicit = [
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        conversation_id: 'ag-conv-explicit',
+        created_at: '2026-12-15T10:00:00Z',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest', Cwd: '/proj' } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: 'GENERIC',
+        status: 'DONE',
+        created_at: '2026-12-15T10:00:02Z',
+        content: 'Command exited with code 0.\n\nCommand output:\nok',
+      }),
+    ].join('\n');
+    const agExplicitRes = parseLogContent(agExplicit, 4, 'ag.jsonl');
+    expect(agExplicitRes.events[0]).toMatchObject({
+      sessionId: 'Antigravity/ag-conv-explicit',
+      rawSessionId: 'ag-conv-explicit',
+      sessionIdSource: 'explicit',
+      fileHash: agExplicitRes.fileHash,
+    });
+    const agFallbackRes = parseLogContent(
+      agExplicit.replace('"conversation_id":"ag-conv-explicit",', ''),
+      4,
+      'ag-fallback.jsonl'
+    );
+    expect(agFallbackRes.events[0]).toMatchObject({
+      rawSessionId: null,
+      sessionIdSource: 'file_hash',
+      fileHash: agFallbackRes.fileHash,
+    });
+  });
 });

@@ -170,10 +170,15 @@ export const ru: Dictionary = {
   topBar: {
     toggleNavLabel: 'Список команд',
     demoProjectName: 'Atlas',
+    demoTutorialName: 'Учебный пример',
     demoTitle: 'Вымышленные журналы проекта Atlas',
+    demoTutorialTitle: 'Вымышленный учебный сценарий с двумя открытыми задачами и переключаемым ccusage',
     newReport: 'Новый отчёт',
     importShort: 'Импорт',
     importWideSuffix: ' журналов',
+    ccusageShort: 'ccusage',
+    ccusageWideSuffix: ' расход',
+    ccusageActiveShort: 'ccusage активен',
     helpLabel: 'Как читать отчёт',
   },
   caseList: {
@@ -377,12 +382,15 @@ export const ru: Dictionary = {
       opencode: 'OpenCode — экспорт JSON с полями info и messages[].parts (инструменты bash/shell).',
       antigravity: 'Antigravity — transcript.jsonl или transcript_full.jsonl (одиночные и многошаговые вызовы run_command).',
     },
+    ccusageTitle: 'Необязательный импорт ccusage (проверено на ccusage 20.1.3)',
+    ccusageBody:
+      'По желанию можно загрузить единый JSON-отчёт от локальной команды `ccusage session --offline --json` (или с `--no-cost`). Привязка расходов работает только для сессий Claude Code и Codex по точному явному ID; OpenCode и Antigravity продолжают работать в обычном анализе журналов без денежной привязки. LoopNotch не встраивает ccusage или прайс-листы и не запускает локальные команды.',
     limitsNote: 'Лимиты на набор',
     limitationsTitle: 'Честные ограничения',
     limitations: [
       'Анализируются только команды оболочки из поддерживаемых записей; прочие вызовы инструментов и содержимое файлов напрямую не инспектируются.',
       'Успех одной проверки не гарантирует корректность всей задачи, особенно при наличии незафиксированных изменений.',
-      'LoopNotch не оценивает потраченные деньги, токены или время впустую.',
+      'Необязательный расход из ccusage показывается строго «по загруженному отчёту» только для сопоставленных сессий Claude Code и Codex; LoopNotch не хранит прайс-листы и не отражает всю историю, платёж по подписке, остаток лимита, цену одного теста или доказанную экономию.',
       'Если вывод команды пуст или обрезан в журнале, точное совпадение ошибок подтвердить нельзя.',
     ],
     privacyTitle: 'Приватность и безопасность',
@@ -453,5 +461,215 @@ export const ru: Dictionary = {
     errorClusterMany: 'групп ошибок',
     readingFilePrefix: 'Читаю файл',
     readingFileOf: 'из',
+    tokenShort: 'ток.',
+  },
+  logPathsHelp: {
+    summaryTitle: 'Где найти журналы?',
+    noHomeFolderNote:
+      'LoopNotch никогда не запрашивает доступ ко всей домашней папке. Выбирайте вручную только нужные файлы сессий.',
+    customPathsCaveat:
+      'Оговорка: при нестандартных настройках ($CODEX_HOME, пользовательских каталогах или архивных сессиях Codex) пути могут отличаться.',
+    codexArchivedLabel: 'Архивные сессии',
+    codexArchivedUnix: '~/.codex/archived_sessions/rollout-*.jsonl',
+    codexArchivedWindows: '%USERPROFILE%\\.codex\\archived_sessions\\rollout-*.jsonl',
+    claudeProjectNote:
+      'Внутри папки <project> лежат файлы *.jsonl по отдельным сессиям.',
+    otherAgentsNote:
+      'Для OpenCode и Antigravity (экспериментально) также доступен обычный анализ журналов.',
+  },
+  ccusage: {
+    addSpendAction: 'Добавить расход из ccusage',
+    replaceReportAction: 'Заменить отчёт',
+    removeReportAction: 'Убрать отчёт',
+    chooseFileAction: 'Выбрать JSON из ccusage',
+    atlasDemoAction: 'Демо Atlas',
+    tutorialDemoAction: 'Учебный пример (вымышленный)',
+    tutorialDemoButtonTitle:
+      'Открыть вымышленный сценарий с двумя открытыми задачами, чтобы сравнить приоритет до и после добавления ccusage',
+    enableFictionalAction: 'Включить вымышленный ccusage',
+    disableFictionalAction: 'Выключить вымышленный ccusage',
+    fictionalBadge: 'Вымышленный пример',
+    tutorialBannerOn:
+      'Вымышленный пример: две независимые открытые задачи (CSV-экспорт и авторизация checkout). Выключайте вымышленный ccusage или переключайте порядок, чтобы сравнить, какая открытая проверка поднимается первой.',
+    tutorialBannerOff:
+      'Вымышленный пример (ccusage выключен): показан исходный порядок без расходов. Включите вымышленный ccusage, чтобы сравнить приоритет двух открытых задач без изменения серьёзности ошибок.',
+    commandSectionTitle: 'Добавить расход из ccusage (необязательно)',
+    commandSectionIntro:
+      'Бесплатно и необязательно. Создайте единый JSON-отчёт локально через уже установленный ccusage (проверено на v20.1.3) и перетащите или выберите файл здесь. Привязка работает для Claude Code и Codex.',
+    freeFilenameWarning:
+      'Перенаправление создаёт новый файл — выберите свободное имя, чтобы не перезаписать существующий файл.',
+    standardCommandLabel: 'Токены и оценка в USD',
+    noCostCommandLabel: 'Только токены (без денежных оценок)',
+    copyCommand: 'Копировать',
+    copiedCommand: 'Команда скопирована в буфер обмена.',
+    mixedBatchHint:
+      'Журналы и JSON из ccusage можно загружать в любом порядке или перетащить вместе одним набором.',
+    stripTitle: 'Расход из ccusage',
+    perLoadedReport: 'по загруженному отчёту',
+    matchedSessionsLabel: 'Сопоставлено сессий',
+    tokensLabel: 'Токены',
+    usdLabel: 'Оценка USD',
+    usdOmitted: 'Не указана (--no-cost)',
+    usdUnpriced: 'Нет тарифов',
+    usdZeroWithTokens: '$0.00 (режим display / без цены)',
+    usdPartialTag: 'Частично',
+    pricedOfMatchedSuffix: 'с ценой',
+    unpricedModelsPrefix: 'Модели без цены',
+    estimatedModelsPrefix: 'Модели с оценочным тарифом',
+    caveatZeroWithTokens:
+      'В отчёте ccusage указано $0 при ненулевых токенах (например, в режиме display без сохранённой цены). Ориентируйтесь на объём токенов.',
+    caveatEstimated: 'Включает оценочные тарифы из ccusage.',
+    caveatStoredCost: 'Включает сохранённые значения стоимости из журналов сессий.',
+    caveatFallbackModel: 'Включает допущение о резервной модели (fallback) из ccusage.',
+    caveatScope:
+      'Каждая сопоставленная сессия учтена один раз в пределах выбранных журналов. Это не полная история, не платёж по подписке, не остаток лимита, не расход одного теста и не доказанная экономия.',
+    detailsSummary: 'Подробности, пропуски и чужие источники',
+    reportFileLabel: 'Файл отчёта',
+    activityRangeLabel: 'Диапазон активности в отчёте',
+    unmatchedSectionTitle: 'Несопоставленные сессии в выбранных журналах',
+    otherSourcesTitle: 'Проигнорированные строки других источников в отчёте',
+    otherSourcesNote:
+      'Для OpenCode, Antigravity и других инструментов обычный разбор журналов продолжает работать; привязка расходов поддерживается только для Claude Code и Codex.',
+    invalidRowsLabel: 'Изолировано некорректных строк отчёта',
+    duplicateKeysLabel: 'Неоднозначных дублей ключей сессии в отчёте',
+    extraReportRowsLabel: 'Других строк Claude/Codex в отчёте вне выбранных журналов',
+    unmatchedReasons: {
+      not_in_report: 'Нет в загруженном отчёте ccusage (отфильтрованный период, устаревший экспорт или переименованный файл Claude)',
+      unsupported_agent: 'Другой источник (OpenCode / Antigravity — обычный разбор журналов, без привязки расхода)',
+      fallback_file_hash: 'В журнале нет явного ID сессии (запасной хэш файла не используется для привязки)',
+      missing_explicit_id: 'Явное происхождение ID сессии отсутствует',
+      invalid_session_id: 'ID сессии не прошёл строгую проверку формата (полный ID / UUID Codex)',
+      conflicting_log_files: 'Конфликтующие файлы журналов с одним ID сессии (расход не назначен)',
+      duplicate_export_row: 'Неоднозначные дублирующиеся строки в отчёте ccusage (расход не назначен)',
+    },
+    rowCostStates: {
+      priced: 'Цена указана',
+      partial_unpriced: 'Частичная цена',
+      unpriced: 'Нет тарифов',
+      omitted: 'Без цены (--no-cost)',
+      zero_with_tokens: '$0 при ненулевых токенах (display / без цены)',
+    },
+    sortLabel: 'Порядок',
+    sortDefault: 'Исходный порядок',
+    sortOpenChecksFirst: 'Сначала сессии с открытыми проверками',
+    openCheckBadge: 'Открытая проверка',
+    noSpendBadge: 'Без суммы',
+    sharedSessionBadge: 'Общая сессия',
+    caseSpendTitle: 'Расход сессий (по загруженному отчёту ccusage)',
+    caseSpendNone:
+      'Для этой команды нет сопоставленной сессии Claude Code или Codex в отчёте ccusage.',
+    sharedSpendWarning:
+      'Общий расход сессии: минимум одна из сессий ниже участвует также в других командах, проверках или ветках. Сумма относится ко всей сессии целиком и не распределяется по отдельным проверкам.',
+    sharedAcrossGroups: 'Общая для нескольких команд',
+    sharedAcrossBranches: 'Охватывает несколько веток',
+    sharedAcrossProjects: 'Охватывает несколько проектов',
+    caseResultsLabel: 'Результаты команды',
+    caseGitContextLabel: 'Известный контекст Git',
+    caseGitUnknown: 'Ветка и коммит в этих журналах не зафиксированы.',
+    caseLimitReasonLabel: 'Почему вывод ограничен',
+    caseLimitUncommitted:
+      'Незафиксированные локальные изменения за пределами выбранных журналов исключить нельзя.',
+    caseLimitPerReport:
+      'Расход показан только по загруженному отчёту ccusage; он может быть отфильтрован или устареть.',
+    caseLimitBranchAmbiguity:
+      'Успешный запуск прошёл на другой ветке или без зафиксированной ветки в журнале.',
+    caseLimitPartialPricing:
+      'Для части моделей в сопоставленных сессиях нет тарифов; частичная сумма USD не является полным итогом.',
+    caseLimitZeroWithTokens:
+      'В отчёте ccusage указано $0 при ненулевых токенах (например, режим display без сохранённой цены).',
+    sessionCol: 'Сессия',
+    tokensCol: 'Токены',
+    usdCol: 'USD',
+    modelsCol: 'Модели',
+    evidenceCol: 'Доказательства',
+    onlyReportTitle: 'Отчёт ccusage загружен — добавьте журналы сессий',
+    onlyReportBody:
+      'Единый отчёт ccusage активен в памяти вкладки. Выберите или перетащите журналы JSONL от Codex или Claude Code, чтобы сопоставить расходы с проверками и ошибками.',
+    onlyReportSupportedRows: 'Строк Claude/Codex',
+    onlyReportOtherRows: 'Проигнорировано строк других источников',
+    onlyReportInvalidRows: 'Изолировано некорректных строк',
+    pickerTitle: 'Выбрано несколько отчётов ccusage — выберите один активный',
+    pickerNote:
+      'Одновременно активен только один отчёт ccusage. LoopNotch не складывает отдельные отчёты между собой.',
+    pickerUse: 'Выбрать этот отчёт',
+    pickerCancel: 'Оставить как есть',
+    pickerValidRowsSuffix: 'строк Claude/Codex',
+    errorTitle: 'Отчёт ccusage не применён',
+    previousKeptPrefix: 'Прежний активный отчёт сохранён:',
+    noPreviousActive: 'Активного отчёта ccusage нет; разбор журналов не изменился.',
+    dismissNotice: 'Скрыть',
+    commandHintPrefix: 'Нужная команда для единого отчёта:',
+    errorCodes: {
+      file_too_large: 'Файл превышает ограничение 32 МиБ.',
+      empty_file: 'Файл пуст.',
+      invalid_encoding: 'Некорректная кодировка UTF-8.',
+      invalid_json: 'JSON повреждён и не может быть разобран.',
+      not_an_object: 'Ожидался JSON-объект верхнего уровня.',
+      unsupported_shape: 'Этот JSON не является единым отчётом ccusage с массивом session[].',
+    },
+    shapeHints: {
+      unified_session: '',
+      focused_sessions:
+        'Обнаружен отдельный отчёт с sessions[] вместо единого session[].',
+      session_detail_entries:
+        'Обнаружен детальный отчёт одной сессии с entries[] вместо единого session[].',
+      codex_detail:
+        'Обнаружен детальный объект одной сессии Codex вместо единого session[].',
+      time_report:
+        'Обнаружен дневной/недельный/месячный отчёт или blocks вместо отчёта session[].',
+      unknown_format:
+        'Формат JSON не распознан как единый отчёт ccusage session[].',
+    },
+  },
+  proInterest: {
+    toggleLabel: 'Интересует автоматический обзор?',
+    plannedTag: 'В планах',
+    heading: 'Планируемый локальный Pro-помощник для повторного разбора',
+    description:
+      'По вашему разрешению отдельный локальный помощник будет находить новые сессии выбранного проекта и показывать, что изменилось с прошлого разбора.',
+    mockupBadge: 'Макет на вымышленных данных',
+    mockupTitle: 'Иллюстрация будущего вида (вымышленный проект)',
+    mockupLines: [
+      'fictional-shop · с прошлого разбора (10:15): +2 новые сессии (Codex, Claude Code)',
+      'Открытая проверка: pytest tests/test_checkout.py — падает на feat/example · +18 400 ток.',
+      'Закрыто на той же ветке: npm run typecheck — успех на коммите a1b2c3d',
+    ],
+    priceAnchor:
+      'Ориентир ранней персональной лицензии: 1 490 ₽ в РФ или $19 для доступных зарубежных рынков, разово.',
+    honestNotice:
+      'Функция находится в планах и пока не разработана. Сейчас списаний нет, цена предварительная, а приём международных платежей не подтверждён. Все возможности Free остаются открытыми без ограничений.',
+    workflowLabel: 'Какое действие было бы полезнее всего? (необязательно)',
+    workflowOptions: {
+      detectNew:
+        'Находить новые сессии выбранного проекта и показывать изменения с прошлого разбора',
+      priorityQueue:
+        'Автоматически поддерживать порядок открытых проверок по расходу токенов',
+      handoffDiff:
+        'Готовить короткую сводку изменений для следующего агента',
+    },
+    willingnessLabel:
+      'Готовность рассмотреть озвученную цену (необязательно — не согласие на покупку)',
+    willingnessOptions: {
+      unspecified: 'Не указано',
+      consider: 'Готов(а) рассмотреть озвученную цену',
+      lower: 'Интересно, но по более низкой цене',
+      freeOnly: 'Достаточно бесплатного ручного режима',
+    },
+    emailLabel: 'Для добровольной отправки через вашу почту на адрес:',
+    copyEmail: 'Копировать адрес',
+    copiedEmail: 'Адрес почты скопирован в буфер обмена.',
+    previewLabel: 'Короткий текст интереса (без журналов, путей и метаданных сессий)',
+    previewAriaLabel: 'Добровольный текст интереса к Pro для копирования и отправки по почте',
+    copyText: 'Копировать текст',
+    copiedText:
+      'Текст скопирован в буфер обмена для добровольной отправки по почте — автоматически ничего не отправлено.',
+    manualSelectFallback:
+      'Доступ к буферу обмена ограничен. Текст выделен — скопируйте его вручную (Ctrl+C / Cmd+C). Автоматически ничего не отправлено.',
+    textHeader: 'LoopNotch 0.4.0 — интерес к планируемому локальному помощнику автообзора',
+    textWorkflowPrefix: 'Нужные действия',
+    textWorkflowNone: 'Не указано',
+    textWillingnessPrefix: 'Отношение к ориентиру цены',
+    textFooterNote:
+      '(Добровольный отзыв; журналы и метаданные сессий не включены; не является заказом или согласием на оплату.)',
   },
 };

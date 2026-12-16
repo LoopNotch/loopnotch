@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { useEffect, useState } from 'preact/hooks';
+import {
+  formatTokenCount,
+  type CcusageMatchSummary,
+} from '../../ccusage/index';
 import type { ProjectSummary } from '../../core/types';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
@@ -13,6 +17,7 @@ import { AgentGlyph, Mark } from './Marks';
 
 interface ChecksOverviewProps {
   project: ProjectSummary | null;
+  ccusageSummary: CcusageMatchSummary | null;
   selectedKey: string | null;
   isDemo: boolean;
   customLabels: Record<string, string>;
@@ -24,6 +29,7 @@ interface ChecksOverviewProps {
 
 export function ChecksOverview({
   project,
+  ccusageSummary,
   selectedKey,
   isDemo,
   customLabels,
@@ -149,6 +155,7 @@ export function ChecksOverview({
                       .filter(Boolean)
                       .join(' · ')
                   : '';
+                const spendLink = ccusageSummary?.byGroupKey[check.groupKey];
 
                 return (
                   <tr
@@ -179,6 +186,15 @@ export function ChecksOverview({
                           <code className="checks-branch-chip is-mono">
                             {branchInfo}
                           </code>
+                        )}
+                        {spendLink && spendLink.matchedSessionCount > 0 && (
+                          <span className="checks-spend-chip is-mono">
+                            {formatTokenCount(spendLink.totalTokens, locale)}{' '}
+                            {dict.units.tokenShort}
+                            {spendLink.hasSharedSession
+                              ? ` · ${dict.ccusage.sharedSessionBadge}`
+                              : ''}
+                          </span>
                         )}
                       </span>
                     </td>

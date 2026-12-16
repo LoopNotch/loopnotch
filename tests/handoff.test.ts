@@ -1,9 +1,16 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it, vi } from 'vitest';
+import { matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
-import { createAtlasDemoEvents } from '../src/demo/sampleData';
+import { createAtlasDemoEvents, createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { detectInitialLocale, getDictionary } from '../src/i18n/index';
+import {
+  buildProInterestText,
+  PRO_FEEDBACK_EMAIL,
+  type ProWillingnessKey,
+  type ProWorkflowKey,
+} from '../src/ui/utils';
 import {
   buildCaseFactBundle,
   buildCaseHandoff,
@@ -750,6 +757,158 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
       for (const bad of forbiddenEn) {
         expect(enCase).not.toContain(bad);
         expect(enRep).not.toContain(bad);
+      }
+    }
+  });
+
+  it('never leaks ccusage spend, tokens, session IDs, models, or paths into default handoff text', () => {
+    const tutorial = createPriorityTutorialDemo();
+    const report = analyze(tutorial.events, false);
+    const summary = matchCcusageToReport(report, tutorial.ccusageReport);
+    expect(summary.matchedSessionCount).toBe(4);
+    expect(summary.totalTokens).toBe(75300);
+
+    const sel = {
+      selectedProjectId: 1,
+      allowMixProjects: false,
+      selectedGroupKeys: report.groups.map((g) => g.key),
+    };
+
+    const forbidden = [
+      '75300',
+      '75,300',
+      '69800',
+      '69,800',
+      '41200',
+      '0.1749',
+      '0.1614',
+      '0.0942',
+      '0.0672',
+      '$',
+      'USD',
+      'ccusage',
+      'demo-sprint-claude-chk-2',
+      '00000012-2222-4000-8000-222222222212',
+      '/demo/atlas-sprint',
+      'test_checkout_auth',
+      'test_csv_export',
+      'feat/checkout-v2',
+      'claude-sonnet-4-20250514',
+      'gpt-5',
+    ];
+
+    for (const locale of ['ru', 'en'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        for (const group of report.groups) {
+          const caseText = buildCaseHandoff(group, preset, { locale }).text;
+          for (const token of forbidden) {
+            expect(caseText).not.toContain(token);
+          }
+        }
+        const repText = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const token of forbidden) {
+          expect(repText).not.toContain(token);
+        }
+      }
+    }
+  });
+
+  it('supports optional customSuccessMessage in copyTextExplicitly while keeping default fallback', async () => {
+    const origNav = globalThis.navigator;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { clipboard: { writeText } },
+    });
+
+    try {
+      const custom = await copyTextExplicitly('ccusage session --offline --json', null, 'en', 'Command copied.');
+      expect(custom).toEqual({
+        ok: true,
+        method: 'clipboard_api',
+        message: 'Command copied.',
+      });
+
+      const defaultMsg = await copyTextExplicitly('hello', null, 'en');
+      expect(defaultMsg.ok).toBe(true);
+      expect(defaultMsg.message).toBe('Summary copied to clipboard.');
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: origNav,
+      });
+    }
+  });
+
+  it('keeps Pro interest text free of logs/metadata and never pre-selects purchase agreement by default', () => {
+    expect(PRO_FEEDBACK_EMAIL).toBe('ivangutenko.dev@gmail.com');
+
+    // Verify ProInterestPanel defaults to empty workflows and 'unspecified' willingness (no pre-selected purchase agreement)
+    const nodeProcess = (
+      globalThis as unknown as {
+        process?: {
+          getBuiltinModule?: (name: string) => {
+            readFileSync(path: URL, encoding: 'utf8'): string;
+          };
+        };
+      }
+    ).process;
+    const fsBuiltin = nodeProcess?.getBuiltinModule?.('node:fs');
+    if (fsBuiltin) {
+      const panelSource = fsBuiltin.readFileSync(
+        new URL('../src/ui/components/ProInterestPanel.tsx', import.meta.url),
+        'utf8'
+      );
+      expect(panelSource).toContain("useState<ProWillingnessKey>('unspecified')");
+      expect(panelSource).toMatch(/useState<ProWorkflowKey\[\]>\(\s*\[\]\s*\)/);
+      expect(panelSource).not.toContain("useState<ProWillingnessKey>('consider')");
+    }
+
+    const forbiddenLeakTokens = [
+      '75300',
+      '75,300',
+      '0.1749',
+      '$',
+      'USD',
+      'ccusage',
+      'pytest',
+      '/demo/',
+      '00000012-2222-4000-8000-222222222212',
+      'demo-sprint-claude',
+      'feat/',
+      'claude-sonnet',
+      'gpt-5',
+    ];
+
+    for (const locale of ['en', 'ru'] as const) {
+      const dict = getDictionary(locale);
+
+      // (a) Default state: no workflows selected, willingness='unspecified' (no pre-selected purchase agreement)
+      const defaultText = buildProInterestText({
+        dict,
+        selectedWorkflows: [] as ProWorkflowKey[],
+        willingness: 'unspecified' as ProWillingnessKey,
+      });
+      expect(defaultText).toContain('LoopNotch 0.4.0');
+      expect(defaultText).toContain(dict.proInterest.textWorkflowNone);
+      expect(defaultText).toContain(dict.proInterest.willingnessOptions.unspecified);
+      expect(defaultText).not.toContain(dict.proInterest.willingnessOptions.consider);
+      for (const forbidden of forbiddenLeakTokens) {
+        expect(defaultText).not.toContain(forbidden);
+      }
+
+      // (b) Explicit user selections: includes only chosen options + LoopNotch 0.4.0, never logs/spend/metadata
+      const chosenText = buildProInterestText({
+        dict,
+        selectedWorkflows: ['detectNew', 'handoffDiff'],
+        willingness: 'consider',
+      });
+      expect(chosenText).toContain('LoopNotch 0.4.0');
+      expect(chosenText).toContain(dict.proInterest.workflowOptions.detectNew);
+      expect(chosenText).toContain(dict.proInterest.workflowOptions.handoffDiff);
+      expect(chosenText).toContain(dict.proInterest.willingnessOptions.consider);
+      for (const forbidden of forbiddenLeakTokens) {
+        expect(chosenText).not.toContain(forbidden);
       }
     }
   });

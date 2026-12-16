@@ -31,7 +31,7 @@ const FRESHNESS_ORDER: readonly CheckFreshness[] = [
   'version_unknown',
 ] as const;
 
-const LOOPNOTCH_VERSION = '0.3.1';
+const LOOPNOTCH_VERSION = '0.4.0';
 
 function buildAnonymizedFeedbackTemplate(params: {
   locale: Locale;
@@ -231,6 +231,11 @@ export function HelpModal({
           </section>
 
           <section>
+            <h3>{dict.helpModal.ccusageTitle}</h3>
+            <p>{dict.helpModal.ccusageBody}</p>
+          </section>
+
+          <section>
             <h3>{dict.helpModal.limitationsTitle}</h3>
             <ul>
               {dict.helpModal.limitations.map((item, idx) => (
@@ -278,8 +283,8 @@ export function HelpModal({
           </section>
           <section>
             <h3>LoopNotch · MPL 2.0</h3>
-            <p>{locale === 'ru' ? 'Исходный код версии 0.3.1' : 'Source for version 0.3.1'}</p>
-            <code>github.com/LoopNotch/loopnotch/tree/v0.3.1</code>
+            <p>{locale === 'ru' ? 'Исходный код версии 0.4.0' : 'Source for version 0.4.0'}</p>
+            <code>github.com/LoopNotch/loopnotch/tree/v0.4.0</code>
           </section>
         </div>
 

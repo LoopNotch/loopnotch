@@ -1,4 +1,11 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+import {
+  formatUsd,
+  type CcusageAggregateMetrics,
+  type CcusageDetectedShape,
+  type CcusageParseErrorCode,
+  type CcusageSessionRow,
+} from '../ccusage/index';
 import type {
   CaseClassification,
   CheckFreshness,
@@ -479,4 +486,228 @@ export function formatErrorClusters(
     dict.units.errorClusterFew,
     dict.units.errorClusterMany
   );
+}
+
+export type DemoMode = 'atlas' | 'priority_tutorial' | 'none';
+
+export type OsKey = 'macos' | 'linux' | 'windows';
+
+export const OS_KEYS: readonly OsKey[] = ['macos', 'linux', 'windows'] as const;
+
+export const CCUSAGE_COMMAND_STANDARD =
+  'ccusage session --offline --json > ccusage-session.json';
+
+export const CCUSAGE_COMMAND_NO_COST =
+  'ccusage session --offline --json --no-cost > ccusage-tokens.json';
+
+export const PRO_FEEDBACK_EMAIL = 'ivangutenko.dev@gmail.com';
+
+export interface CcusageImportError {
+  fileName: string;
+  errorCode: CcusageParseErrorCode;
+  detectedShape: CcusageDetectedShape;
+  keptPreviousName: string | null;
+}
+
+export interface DecodedFileText {
+  ok: boolean;
+  text: string;
+  encodingError: boolean;
+  readError: boolean;
+}
+
+export function detectInitialOs(): OsKey {
+  if (typeof navigator === 'undefined') return 'linux';
+  const ua = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`.toLowerCase();
+  if (ua.includes('win')) return 'windows';
+  if (ua.includes('mac')) return 'macos';
+  return 'linux';
+}
+
+export async function readFileUtf8Strict(file: File): Promise<DecodedFileText> {
+  try {
+    if (typeof file.arrayBuffer === 'function') {
+      const buf = await file.arrayBuffer();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      return {
+        ok: true,
+        text: decoder.decode(buf),
+        encodingError: false,
+        readError: false,
+      };
+    }
+    const text = await file.text();
+    return {
+      ok: true,
+      text,
+      encodingError: false,
+      readError: false,
+    };
+  } catch (err) {
+    if (err instanceof TypeError) {
+      return {
+        ok: false,
+        text: '',
+        encodingError: true,
+        readError: false,
+      };
+    }
+    return {
+      ok: false,
+      text: '',
+      encodingError: false,
+      readError: true,
+    };
+  }
+}
+
+export function formatCcusageErrorDetail(
+  error: CcusageImportError,
+  dict: Dictionary
+): string {
+  if (error.errorCode === 'unsupported_shape') {
+    return (
+      dict.ccusage.shapeHints[error.detectedShape] ||
+      dict.ccusage.errorCodes.unsupported_shape
+    );
+  }
+  return dict.ccusage.errorCodes[error.errorCode];
+}
+
+export interface FormattedUsdSummary {
+  text: string;
+  tone: SemanticTone;
+  isPartial: boolean;
+  showZeroCaveat: boolean;
+  pricedCount: number;
+}
+
+export function formatCcusageUsdSummary(
+  agg: CcusageAggregateMetrics,
+  dict: Dictionary
+): FormattedUsdSummary {
+  const pricedCount = agg.pricedSessionCount;
+  if (agg.matchedSessionCount === 0) {
+    return {
+      text: '—',
+      tone: 'neutral',
+      isPartial: false,
+      showZeroCaveat: false,
+      pricedCount: 0,
+    };
+  }
+
+  if (agg.usdCoverage === 'full' && agg.usdTotal !== null) {
+    return {
+      text: formatUsd(agg.usdTotal),
+      tone: 'neutral',
+      isPartial: false,
+      showZeroCaveat: false,
+      pricedCount,
+    };
+  }
+
+  if (agg.usdCoverage === 'zero_with_tokens') {
+    return {
+      text: dict.ccusage.usdZeroWithTokens,
+      tone: 'warning',
+      isPartial: false,
+      showZeroCaveat: true,
+      pricedCount: 0,
+    };
+  }
+
+  if (agg.usdCoverage === 'partial' && agg.usdTotal !== null) {
+    return {
+      text: `${formatUsd(agg.usdTotal)} (${dict.ccusage.usdPartialTag} · ${pricedCount}/${agg.matchedSessionCount} ${dict.ccusage.pricedOfMatchedSuffix})`,
+      tone: 'warning',
+      isPartial: true,
+      showZeroCaveat: agg.zeroCostWithTokensSessionCount > 0,
+      pricedCount,
+    };
+  }
+
+  if (agg.omittedCostSessionCount > 0 && agg.unpricedSessionCount === 0) {
+    return {
+      text: dict.ccusage.usdOmitted,
+      tone: 'neutral',
+      isPartial: false,
+      showZeroCaveat: false,
+      pricedCount: 0,
+    };
+  }
+
+  return {
+    text: dict.ccusage.usdUnpriced,
+    tone: 'warning',
+    isPartial: false,
+    showZeroCaveat: false,
+    pricedCount: 0,
+  };
+}
+
+export function formatCcusageRowUsd(
+  row: CcusageSessionRow,
+  dict: Dictionary
+): string {
+  switch (row.costState) {
+    case 'priced':
+      return row.totalCost !== null ? formatUsd(row.totalCost) : '—';
+    case 'partial_unpriced':
+      return row.totalCost !== null
+        ? `${formatUsd(row.totalCost)} (${dict.ccusage.usdPartialTag})`
+        : dict.ccusage.usdUnpriced;
+    case 'unpriced':
+      return dict.ccusage.usdUnpriced;
+    case 'omitted':
+      return dict.ccusage.usdOmitted;
+    case 'zero_with_tokens':
+      return dict.ccusage.usdZeroWithTokens;
+  }
+}
+
+export function formatActivityRange(
+  earliest: string | null,
+  latest: string | null,
+  locale: Locale
+): string | null {
+  if (!earliest && !latest) return null;
+  const fmt = (iso: string) => {
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return iso;
+    return new Date(ts).toLocaleString(getIntlLocale(locale), {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+  if (earliest && latest && earliest !== latest) {
+    return `${fmt(earliest)} — ${fmt(latest)}`;
+  }
+  return fmt(earliest ?? latest ?? '');
+}
+
+export type ProWorkflowKey = 'detectNew' | 'priorityQueue' | 'handoffDiff';
+export type ProWillingnessKey = 'unspecified' | 'consider' | 'lower' | 'freeOnly';
+
+export function buildProInterestText(params: {
+  dict: Dictionary;
+  selectedWorkflows: readonly ProWorkflowKey[];
+  willingness: ProWillingnessKey;
+}): string {
+  const { dict, selectedWorkflows, willingness } = params;
+  const workflowLabels =
+    selectedWorkflows.length > 0
+      ? selectedWorkflows.map((k) => dict.proInterest.workflowOptions[k]).join('; ')
+      : dict.proInterest.textWorkflowNone;
+  const willingnessLabel = dict.proInterest.willingnessOptions[willingness];
+
+  return [
+    dict.proInterest.textHeader,
+    `${dict.proInterest.textWorkflowPrefix}: ${workflowLabels}`,
+    `${dict.proInterest.textWillingnessPrefix}: ${willingnessLabel}`,
+    dict.proInterest.textFooterNote,
+  ].join('\n');
 }

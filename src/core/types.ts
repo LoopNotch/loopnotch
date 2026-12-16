@@ -21,6 +21,8 @@ export type StatusReason =
 
 export type GitMetadataSource = 'session_meta' | 'record' | 'git_command' | null;
 
+export type SessionIdSource = 'explicit' | 'file_hash';
+
 export interface VerifiedCheckRef {
   groupKey: string;
   groupNumber: number;
@@ -39,6 +41,9 @@ export interface VerifiedCheckRef {
 export interface RunEvent {
   agent: AgentName;
   sessionId: string;
+  rawSessionId?: string | null;
+  sessionIdSource?: SessionIdSource;
+  fileHash?: string;
   callId: string;
   cwd: string;
   cmd: string;

@@ -2,17 +2,19 @@
 
 **The test passed. Was it on the branch that failed?**
 
-LoopNotch compares shell commands across AI coding sessions. It groups matching failures, flags checks that passed on a different branch and prepares a short handoff for your next agent.
+LoopNotch compares shell commands across AI coding sessions. It groups matching failures, flags checks that passed on a different branch, optionally links local `ccusage` session spend for Claude Code and Codex, and prepares a short handoff for your next agent.
 
-[Website](https://loopnotch.github.io/) · [Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Release files and checksums](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [Русский](README.ru.md)
+[Website](https://loopnotch.github.io/) · [Latest published release (v0.3.1)](https://github.com/LoopNotch/loopnotch/releases/tag/v0.3.1) · [Download v0.3.1 HTML](https://github.com/LoopNotch/loopnotch/releases/download/v0.3.1/LoopNotch.html) · [Русский](README.ru.md)
 
-Open the HTML file in a desktop browser. The demo works offline without an account, API key or installation.
+> **Local candidate note:** This branch contains **LoopNotch 0.4.0 (local release candidate)** with optional offline `ccusage` spend import. It has not been tagged or published to GitHub Releases yet; the latest published download above remains `v0.3.1`.
+
+Open `LoopNotch.html` in a desktop browser via `file://`. Both built-in demos work offline without an account, API key, or installation.
 
 ![Atlas demo showing three failed test runs on a feature branch and a passing run on main](docs/images/branches-en.png)
 
-## Try the branch example
+## Try the branch example (Atlas demo)
 
-1. In the built-in **Atlas** demo, select `pytest tests/test_auth.py -q`.
+1. In the built-in **Atlas** demo (fictional data), select `pytest tests/test_auth.py -q`.
 2. Expand the first and last runs. Three agents hit the same missing fixture on `feat/auth-refresh`. The fourth passed on `main`.
 3. Open the handoff below the timeline. Check the summary before pasting it into a new session.
 
@@ -22,30 +24,90 @@ Open the HTML file in a desktop browser. The demo works offline without an accou
 
 ## Use your own logs
 
-Select **Import logs** and choose two sessions from one project. Check import diagnostics for skipped records before drawing conclusions.
+Select **Import logs** (or open the compact **Where to find logs?** helper for default Codex and Claude Code paths) and choose two or more sessions from one project. LoopNotch never scans your home directory automatically. Check import diagnostics for skipped records before drawing conclusions.
 
-| Tool | Input |
-| --- | --- |
-| Codex | Session JSONL |
-| Claude Code | Project JSONL |
-| OpenCode | Session JSON export |
-| Antigravity · experimental | One transcript JSONL per session |
+| Tool | Input | Regular log analysis | Optional `ccusage` spend link |
+| --- | --- | --- | --- |
+| Codex | Session JSONL (`rollout-*.jsonl`) | Yes | Yes (exact explicit UUID / rollout path) |
+| Claude Code | Project JSONL | Yes | Yes (exact explicit `sessionId`) |
+| OpenCode | Session JSON export | Yes | No (regular analysis unaffected) |
+| Antigravity · experimental | One transcript JSONL per session | Yes | No (regular analysis unaffected) |
 
-[Find your logs by operating system](docs/formats.md) · [Try four synthetic logs](examples/)
+[Find your logs & `ccusage` format details](docs/formats.md) · [Try four synthetic logs](examples/)
 
-**What counts as evidence?** A repeated command may be a deliberate retest. Branch and commit information comes from the files you select. LoopNotch cannot see your current working tree or changes outside those logs. A missing result stays unknown.
+**What counts as evidence?** A repeated command may be a deliberate retest. Branch and commit information comes only from the files you select. LoopNotch cannot see your current working tree or uncommitted changes outside those logs. A missing result stays unknown.
+
+## Optional spend import from `ccusage` (free & open)
+
+LoopNotch works identically without `ccusage`—no extra required steps and no separate spend dashboard. If you already use **`ccusage`** (verified against **`ccusage 20.1.3`**; newer versions are not claimed verified until separately tested), you can attach one unified session export to answer: *“Which of my higher-token sessions still have unconfirmed checks, and what should I inspect first?”*
+
+Run one of these commands in a directory where the target filename is **free** (`>` creates or overwrites that file):
+
+```sh
+# Unified session export with tokens and USD estimates
+ccusage session --offline --json > ccusage-session.json
+
+# Token-only export without USD estimates
+ccusage session --offline --json --no-cost > ccusage-tokens.json
+```
+
+Then attach the JSON via **Add ccusage spend** (or drag and drop logs and JSON together in either order):
+
+- **Supported format only:** Unified `session[]` JSON from `ccusage session --offline --json`. Focused `sessions[]`, `--id` detail (`entries[]` / flat Codex detail), and time-bucketed (`daily[]`, `weekly[]`, `monthly[]`, `blocks[]`) reports are rejected with a command hint and are never routed to the OpenCode parser.
+- **Exact ID matching only:** Claude Code requires an exact match between explicit `sessionId` and `period`; Codex requires an exact standalone full UUID or strict `rollout-YYYY-MM-DDTHH-MM-SS-<uuid>` path suffix. LoopNotch never guesses matches from fallback file hashes, `callId`, sequence numbers, renamed filenames, or timestamps. Conflicting distinct logs sharing an explicit ID and duplicate export rows are left unlinked.
+- **Per-session shared totals:** Duplicate copies of the same log file never double-count spend. One session that runs multiple commands, cases, or branches is counted **once** in the selected-sessions subtotal and marked as shared—never split per test/command, never summed across cards, and never replaced by the file’s global `totals`.
+- **Honest pricing & scope:** Token totals (`totalTokens`) come from validated rows. USD estimates are shown separately, distinguishing omitted cost (`--no-cost`), explicit `$0` with non-zero tokens (for example Codex in `--mode display`), `missingPricing` / `unpricedModels` (partial USD coverage is never shown as a full total), `estimatedPricing`, `storedCost`, and fallback models, without rounding small positive amounts to `$0`. Figures are labeled **per loaded report**—never full history, subscription billing charges, remaining plan limits, per-test cost, or proven savings.
+- **Zero effect on verdicts or safe handoffs:** Spend never alters error classification, Git branch freshness, or verification recommendations. By default, spend, session IDs, raw commands, paths, and private project names stay out of copied handoffs. Removing the `ccusage` JSON immediately restores the original log-only analysis; **Clear** wipes logs, spend data, and match state from tab RAM.
+
+## Two concrete examples (fictional data)
+
+### Example 1: Priority comparison before & after adding `ccusage` (**Priority tutorial**)
+
+In the built-in fictional 2-task **Priority tutorial** (`/demo/atlas-sprint`, 4 Claude Code & Codex sessions):
+
+| Check (fictional) | Status & Git branch | Default order (no `ccusage`) | Linked session spend | Order with **Open-check sessions first** + `ccusage` |
+| --- | --- | --- | --- | --- |
+| `pytest tests/test_csv_export.py -q` | 3 identical errors on `feat/csv-export` (open) | **#1** | 5,500 tokens · $0.0135 (Claude 2,400 + Codex 3,100) | **#2** |
+| `pytest tests/test_checkout_auth.py -q` | 2 errors on `feat/checkout-v2`, 1 pass on `main` (open, cross-branch unconfirmed) | **#2** | 69,800 tokens · $0.1614 (Claude 28,600 + Codex 41,200) | **#1** |
+| `npm run typecheck` | Passed on `main` (closed; shares the 41,200-token Codex session) | #3 | 41,200 tokens · $0.0672 *(shared)* | #3 *(stays below open checks)* |
+
+- **Unique selected subtotal:** 4/4 matched sessions · **75,300 tokens** · **$0.1749** per loaded report.
+- **No double-counting & no global override:** The 41,200-token Codex session is counted once even though it ran both `test_checkout_auth.py` and `npm run typecheck`. An unrelated `opencode` row (4,200 tokens) in the fictional JSON is counted as ignored rather than substituting the file’s global `totals` (79,500 tokens / $0.1844).
+- Toggle or remove the fictional `ccusage` JSON at any time to compare log-only order against spend-assisted order without reclassifying errors.
+
+### Example 2: Same `ccusage` spend across different Git branches & shared commands (Atlas controls)
+
+In the fictional Atlas control suite, four Claude Code and Codex sessions run `pytest tests/test_auth.py -q` (three failures on `feat/auth-refresh`, followed by a 4th Codex session of 17,000 tokens / $0.02775) linked to a 6-row `ccusage 20.1.3` export (`42,730` global tokens; 2 other-source rows ignored). Across all four variants, the `ccusage` JSON is **byte-for-byte identical** (**4/4 matched sessions, 40,540 tokens, $0.089985 per loaded report**), yet LoopNotch distinguishes each verification state:
+
+1. **Pass on `main`:** flagged as **different branch** — the fix is not confirmed on `feat/auth-refresh`.
+2. **Pass on `feat/auth-refresh`:** **same branch** recovery observed (still subject to the uncommitted-changes caveat).
+3. **Branch metadata absent:** **unknown branch** — LoopNotch does not guess whether it matched.
+4. **Multi-command session (`+ pytest tests/test_cart.py -q` in Codex session #4):** both commands reference the same **17,000 tokens / $0.02775** Codex session, marked **shared** and counted once (total stays **40,540 tokens**, never split per test or summed to 57,540).
+
+## Optional Pro interest check (planned)
+
+Only after showing a useful result, LoopNotch offers a collapsible, non-blocking **Interested in automatic review?** block to test demand for a **planned** separate local helper that (with explicit user permission) finds new sessions for a chosen project and summarizes what changed since your last review.
+
+- **Status:** In planning only. Free functionality is not gated, there are no charges, and there are no payment forms.
+- **Preliminary personal license target:** **1 490 ₽** in Russia or **$19** for available international markets (one-time; preliminary price; international payment processing is not yet confirmed; UI language never determines country).
+- **Privacy:** Voluntary copy-only email text addressed to `ivangutenko.dev@gmail.com` for you to send manually if you choose—never auto-sent, and never includes logs, commands, paths, or session metadata.
+
+## What is verified vs. what remains to verify
+
+- **Verified on synthetic / fictional datasets (0.4.0 local candidate):** `ccusage 20.1.3` unified `session[]` parsing, Claude Code & Codex exact-ID linking, `--no-cost`, `--mode calculate`, `--mode display` (`$0` with tokens caveat), `missingPricing` / `unpricedModels` partial coverage, shared multi-command sessions, partial time-filtered reports, duplicate copies vs. conflicting log files, untrusted JSON HTML escaping, OpenCode & Antigravity regression safety, handoff & Pro-text isolation, strict offline SHA-256 CSP, and zero network requests under `file://`.
+- **Not yet verified on real user logs:** Real-world session ID match rate across diverse local Claude Code and Codex setups (renamed transcripts, custom `$CODEX_HOME`, archived sessions), compatibility with `ccusage` versions newer than `20.1.3`, whether spend changes real-world triage decisions, and repeat usage / Pro willingness to pay.
 
 ## Privacy
 
-The standalone file processes selected logs in the tab. It uses no external APIs or telemetry. Its [build policy](vite.config.ts) blocks network connections and pins the inline script and style hashes. Review anything you add to a summary before sharing. Secret detection can miss sensitive text.
+The standalone HTML processes selected logs and optional `ccusage` JSON strictly in browser tab RAM. It uses no external APIs, fonts, CDNs, storage (`localStorage`/`sessionStorage`/`IndexedDB`), or telemetry. Its [build policy](vite.config.ts) enforces `default-src 'none'`, `connect-src 'none'`, and SHA-256 hashes for inline script and style blocks. Imported strings are treated as untrusted text and never rendered as active HTML. Review anything you add to a handoff summary before sharing; heuristic secret detection can miss sensitive text.
 
 [Report a bug](https://github.com/LoopNotch/loopnotch/issues/new?template=bug_report.yml) · [What did you do differently after reading the report?](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
 
-Use synthetic examples in public issues. Keep private logs, paths, branch names and screenshots off GitHub.
+Use synthetic examples in public issues. Keep private logs, raw `ccusage` JSON exports, paths, branch names, and screenshots off GitHub.
 
-## Build and verify
+## Verify in 2 minutes
 
-Use Node.js 24, npm and Python 3 (for ZIP packaging). Run these commands in the repository root.
+Requires Node.js 24+, npm, and Python 3 (for ZIP packaging). Run from the repository root:
 
 ```sh
 npm ci
@@ -53,12 +115,19 @@ npm run typecheck
 npm run build
 npm test
 node Tests.cjs
+(cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-Open `LoopNotch.html` in the project root. Compare its SHA-256 digest with the HTML entry in the release’s `SHA256SUMS.txt` when checking a downloaded file.
+*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.4.0-bundle.zip` against `dist\SHA256SUMS.txt`.)*
 
-[Log adapters](src/adapters/) · [Analysis](src/core/) · [Handoff templates](src/handoff/) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+Then verify the standalone artifact offline:
+
+1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.4.0-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
+2. Confirm zero network requests in DevTools.
+3. Inspect the **Atlas** demo, switch to **Priority tutorial (fictional)**, toggle **Open-check sessions first**, remove the `ccusage` report to verify log-only recovery, and click **Clear** to verify full in-RAM reset.
+
+[Log adapters](src/adapters/) · [Analysis](src/core/) · [ccusage import](src/ccusage/) · [Handoff templates](src/handoff/) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
 
 ## License
 
-LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.3.1](https://github.com/LoopNotch/loopnotch/tree/v0.3.1) includes the build scripts, tests and synthetic examples. Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
+LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). The latest published tag is [v0.3.1](https://github.com/LoopNotch/loopnotch/tree/v0.3.1); this branch holds the local `0.4.0` candidate with build scripts, tests, and synthetic examples. Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
