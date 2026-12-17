@@ -10,7 +10,11 @@ import {
   type HandoffSelectionState,
 } from '../../handoff/index';
 import type { Dictionary, Locale } from '../../i18n/index';
-import { classificationToBadge, getCaseSafeTitle } from '../utils';
+import {
+  classificationToBadge,
+  getCaseSafeTitle,
+  isUnconfirmedRecoveryBranch,
+} from '../utils';
 import { HandoffEditor } from './HandoffEditor';
 import { CloseIcon, WarningIcon } from './Icons';
 
@@ -263,7 +267,14 @@ export function ContextDrawer({
                   const checked = selection.selectedGroupKeys.includes(
                     group.key
                   );
+                  const isUnknownBranch = isUnconfirmedRecoveryBranch(group);
                   const badge = classificationToBadge(group.classification);
+                  const badgeTone = isUnknownBranch
+                    ? 'tone-warning'
+                    : getBadgeTone(badge);
+                  const badgeLabel = isUnknownBranch
+                    ? dict.caseDetail.unknownBranchUnconfirmedVerdict
+                    : dict.handoffBadges[badge];
                   const customLabel = customLabels[group.key] ?? '';
                   const safeTitle = getCaseSafeTitle(
                     group,
@@ -289,9 +300,9 @@ export function ContextDrawer({
                               {safeTitle}
                             </strong>
                             <span
-                              className={`status-badge is-compact ${getBadgeTone(badge)}`}
+                              className={`status-badge is-compact ${badgeTone}`}
                             >
-                              {dict.handoffBadges[badge]}
+                              {badgeLabel}
                             </span>
                           </div>
                           <span className="drawer-case-meta">

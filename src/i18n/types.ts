@@ -98,6 +98,7 @@ export interface Dictionary {
     passBranchUnknownDesc: string;
     errorBranchUnknown: string;
     errorBranchUnknownDesc: string;
+    branchUnknown: string;
     latestRunPrefix: string;
     sameBranchNoCommitAmbiguous: string;
     checksCountOne: string;
@@ -176,6 +177,8 @@ export interface Dictionary {
     crossBranchBanner: string;
     crossBranchMatchesLatestBanner: string;
     crossBranchSameBranchNoCommitBanner: string;
+    unknownBranchUnconfirmedVerdict: string;
+    branchUnknown: string;
     unknownPassBranchBanner: string;
     unknownErrorBranchBanner: string;
     multiClusterBanner: string;
@@ -204,6 +207,7 @@ export interface Dictionary {
     filePrefix: string;
     parallelRun: string;
     gitMetaPrefix: string;
+    branchUnknown: string;
     commitPrefix: string;
     dirtyTree: string;
     cleanTree: string;

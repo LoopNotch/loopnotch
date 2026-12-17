@@ -10,6 +10,7 @@ import {
   getCaseSafeTitle,
   getFreshnessTone,
   getStatusTone,
+  isUnconfirmedRecoveryBranch,
   quantity,
 } from '../utils';
 import { StatusIcon, WarningIcon } from './Icons';
@@ -54,6 +55,11 @@ export function ChecksOverview({
   ]
     .filter(Boolean)
     .join(' · ');
+  const hasUnknownBranchCheck = project.checks.some((c) =>
+    isUnconfirmedRecoveryBranch(c)
+  );
+  const showUnknownProjectBranch =
+    !latestVersion && (isDemo || hasUnknownBranchCheck);
 
   const checksCountLabel = quantity(
     project.checks.length,
@@ -74,10 +80,12 @@ export function ChecksOverview({
           <p className="checks-overview-subtitle">{dict.freshness.subtitle}</p>
         </div>
         <div className="checks-overview-actions">
-          {isDemo && latestVersion && (
+          {((isDemo && latestVersion) || showUnknownProjectBranch) && (
             <div className="checks-latest-state">
               <span>{dict.freshness.latestStateLabel}:</span>
-              <code className="is-mono">{latestVersion}</code>
+              <code className={latestVersion ? 'is-mono' : ''}>
+                {latestVersion || dict.freshness.branchUnknown}
+              </code>
             </div>
           )}
           <span className="checks-count-pill">{checksCountLabel}</span>
@@ -129,10 +137,7 @@ export function ChecksOverview({
                       dict
                     );
                 const statusTone = getStatusTone(check.lastStatus);
-                const hasUnknownBranch =
-                  check.recoveryBranchComparison === 'unknown' &&
-                  (check.recoveryBranchMissingSide === 'pass' ||
-                    check.recoveryBranchMissingSide === 'error');
+                const hasUnknownBranch = isUnconfirmedRecoveryBranch(check);
                 const hasBranchAmbiguity =
                   check.successOnDifferentBranch || hasUnknownBranch;
                 const qualifyFreshness =
@@ -151,10 +156,16 @@ export function ChecksOverview({
                 const freshnessDesc =
                   dict.freshness.descriptions[check.freshness];
                 const branchInfo = isDemo
-                  ? [check.gitBranch, check.gitCommit]
+                  ? [
+                      check.gitBranch ||
+                        (check.gitCommit ? dict.freshness.branchUnknown : null),
+                      check.gitCommit,
+                    ]
                       .filter(Boolean)
                       .join(' · ')
                   : '';
+                const showUnknownBranchChip =
+                  !check.gitBranch && (!isDemo || !check.gitCommit);
                 const spendLink = ccusageSummary?.byGroupKey[check.groupKey];
 
                 return (
@@ -186,6 +197,11 @@ export function ChecksOverview({
                           <code className="checks-branch-chip is-mono">
                             {branchInfo}
                           </code>
+                        )}
+                        {showUnknownBranchChip && (
+                          <span className="checks-branch-chip">
+                            {dict.freshness.branchUnknown}
+                          </span>
                         )}
                         {spendLink && spendLink.matchedSessionCount > 0 && (
                           <span className="checks-spend-chip is-mono">

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it, vi } from 'vitest';
+import { parseLogContent } from '../src/adapters';
 import { matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
@@ -909,6 +910,77 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
       expect(chosenText).toContain(dict.proInterest.willingnessOptions.consider);
       for (const forbidden of forbiddenLeakTokens) {
         expect(chosenText).not.toContain(forbidden);
+      }
+    }
+  });
+
+  it('FAIL -> silent git switch -> PASS keeps check selected in handoff and reports unknown branch without leaks', () => {
+    const codexLog = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'codex-handoff-silent',
+          cwd: '/private/repo',
+          git: { branch: 'feat/secret-auth', commit_hash: '1111111aaaa' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:00Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pytest"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:02Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nOutput:\nfailed' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:10Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: '{"cmd":"git switch -q main"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:11Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\n' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:20Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: '{"cmd":"pytest"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:22Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 0\nOutput:\nok' },
+      }),
+    ].join('\n');
+
+    const report = analyze(parseLogContent(codexLog, 1, 'silent.jsonl').events);
+    const pytestGroup = report.groups.find((g) => g.cmd === 'pytest')!;
+    const sel = getDefaultSelection(report);
+    expect(sel.selectedGroupKeys).toEqual([pytestGroup.key]);
+
+    for (const locale of ['ru', 'en'] as const) {
+      const dict = getDictionary(locale);
+      expect(dict.caseDetail.branchUnknown).toBe(locale === 'ru' ? 'ветка неизвестна' : 'branch unknown');
+      expect(dict.caseDetail.unknownBranchUnconfirmedVerdict).toBeTruthy();
+
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const caseOut = buildCaseHandoff(pytestGroup, preset, { locale }).text;
+        const repOut = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseOut, repOut]) {
+          expect(text).not.toContain('feat/secret-auth');
+          expect(text).not.toContain('1111111aaaa');
+          expect(text).not.toContain('/private/repo');
+          expect(text).not.toContain('на другой ветке');
+          expect(text).not.toContain('different branch');
+          if (locale === 'ru') {
+            expect(text).toContain('ветку успешного запуска установить нельзя');
+          } else {
+            expect(text).toMatch(/branch of the passing run could not be determined|passing run branch unknown/i);
+          }
+        }
       }
     }
   });

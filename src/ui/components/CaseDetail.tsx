@@ -14,6 +14,7 @@ import {
   getCaseSafeTitle,
   getFreshnessTone,
   getStatusTone,
+  isUnconfirmedRecoveryBranch,
 } from '../utils';
 import { CaseHandoffPanel } from './CaseHandoffPanel';
 import { CaseSpendSection } from './CaseSpendSection';
@@ -171,11 +172,10 @@ export function CaseDetail({
   const verifiedCheck = group.projectLastVerifiedCheck;
   const status = group.last.status;
   const isCrossBranch = group.classification === 'cross_branch_unconfirmed';
-  const hasUnknownBranch =
-    group.recoveryBranchComparison === 'unknown' &&
-    (group.recoveryBranchMissingSide === 'pass' ||
-      group.recoveryBranchMissingSide === 'error');
+  const hasUnknownBranch = isUnconfirmedRecoveryBranch(group);
   const hasBranchAmbiguity = isCrossBranch || hasUnknownBranch;
+  const showUnknownLastBranch =
+    !group.last.gitBranch && (group.branches.length > 0 || hasUnknownBranch);
   const verdictTone = hasBranchAmbiguity ? 'warning' : getStatusTone(status);
   const oneError =
     !hasMultiCluster &&
@@ -183,8 +183,9 @@ export function CaseDetail({
     errorRuns[0]?.errorClusterId != null &&
     errorRuns.every((r) => r.errorClusterId === errorRuns[0]?.errorClusterId);
   const previews = oneError ? errorRuns.slice(-1) : errorRuns;
-  const verdict =
-    group.classification === 'single_run'
+  const verdict = hasUnknownBranch
+    ? dict.caseDetail.unknownBranchUnconfirmedVerdict
+    : group.classification === 'single_run'
       ? dict.statuses[status]
       : dict.classifications[group.classification];
   const note = buildWhyInReport(group, locale, !(isDemo && oneError));
@@ -211,9 +212,13 @@ export function CaseDetail({
     `$ ${group.cmd}`,
     `${dict.caseDetail.cwdsHeading}:\n${uniqueCwds.join('\n')}`,
   ];
-  if (group.branches.length > 0) {
+  if (group.branches.length > 0 || showUnknownLastBranch) {
+    const branchDisplay = [
+      ...group.branches,
+      ...(showUnknownLastBranch ? [dict.caseDetail.branchUnknown] : []),
+    ];
     secretDetailParts.push(
-      `${dict.caseDetail.branchesHeading}:\n${group.branches.join(', ')}`
+      `${dict.caseDetail.branchesHeading}:\n${branchDisplay.join(', ')}`
     );
   }
   if (group.commits.length > 0) {
@@ -232,7 +237,7 @@ export function CaseDetail({
         <div className="title-line">
           <h1 className={isDemo ? 'is-mono' : ''}>{safeTitle}</h1>
           <span className={`verdict tone-${verdictTone}`}>
-            {isCrossBranch ? (
+            {hasBranchAmbiguity ? (
               <WarningIcon size={16} />
             ) : (
               <StatusIcon status={status} size={16} />
@@ -264,6 +269,11 @@ export function CaseDetail({
           </span>
           {isDemo && group.branches.length > 0 && (
             <span className="is-mono">{group.branches.join(', ')}</span>
+          )}
+          {showUnknownLastBranch && (
+            <span className="signal-chip is-warning">
+              {dict.caseDetail.branchUnknown}
+            </span>
           )}
           {group.freshness && (
             <span
@@ -454,12 +464,17 @@ export function CaseDetail({
               <AgentGlyph agent={verifiedCheck.agent} /> {verifiedCheck.agent} ·{' '}
               {dict.caseDetail.filePrefix} {verifiedCheck.fileSlot} ·{' '}
               {verifiedCheck.callRef}
-              {isDemo && verifiedCheck.gitBranch && (
+              {isDemo && verifiedCheck.gitBranch ? (
                 <>
                   {' · '}
                   <code>{verifiedCheck.gitBranch}</code>
                 </>
-              )}
+              ) : !verifiedCheck.gitBranch ? (
+                <>
+                  {' · '}
+                  <span>{dict.caseDetail.branchUnknown}</span>
+                </>
+              ) : null}
               {isDemo && verifiedCheck.gitCommit && (
                 <>
                   {' '}
@@ -483,9 +498,7 @@ export function CaseDetail({
                 <pre className="code-well">
                   {[
                     verifiedCheck.cmd,
-                    verifiedCheck.gitBranch
-                      ? `${dict.caseDetail.branchesHeading}: ${verifiedCheck.gitBranch}`
-                      : '',
+                    `${dict.caseDetail.branchesHeading}: ${verifiedCheck.gitBranch || dict.caseDetail.branchUnknown}`,
                     verifiedCheck.gitCommit
                       ? `${dict.caseDetail.commitsHeading}: ${verifiedCheck.gitCommit.slice(0, 12)}`
                       : '',

@@ -132,10 +132,11 @@ export const en: Dictionary = {
       'This check previously failed on another branch and has no subsequent passing run on that branch.',
     passBranchUnknown: 'Passing branch unknown',
     passBranchUnknownDesc:
-      'The latest run passed, but its branch is missing — neither branch match nor difference with the failing run can be confirmed.',
+      'The latest run passed, but its branch is unknown — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
     errorBranchUnknown: 'Failing branch unknown',
     errorBranchUnknownDesc:
-      'The latest run passed, but the branch of the earlier failing run is missing — neither branch match nor difference can be confirmed.',
+      'The latest run passed, but the branch of the earlier failing run is unknown — neither branch match nor difference can be confirmed, so the original check stays open.',
+    branchUnknown: 'branch unknown',
     latestRunPrefix: 'Latest run:',
     sameBranchNoCommitAmbiguous: 'Latest run: latest known branch, commit unknown',
     checksCountOne: 'check',
@@ -233,10 +234,12 @@ export const en: Dictionary = {
       'The latest run passed and matches the latest known code version in the logs, but it ran on a different Git branch. The fix is not confirmed for the branch where the error occurred — confirm the target branch before re-running.',
     crossBranchSameBranchNoCommitBanner:
       'The latest run passed on the latest known branch in the logs (commit unknown), which differs from the branch where the command failed. The fix is not confirmed for the failing branch — confirm the target branch before re-running.',
+    unknownBranchUnconfirmedVerdict: 'Branch unknown — unconfirmed',
+    branchUnknown: 'branch unknown',
     unknownPassBranchBanner:
-      'The latest run passed, but its Git branch was not recorded in the logs. Neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch before re-running.',
+      'The latest run passed, but its Git branch is unknown (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
     unknownErrorBranchBanner:
-      'The latest run passed, but the Git branch of the earlier failing run was not recorded. Neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
+      'The latest run passed, but the Git branch of the earlier failing run is unknown. The original check remains open: neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
     multiClusterBanner:
       'Multiple distinct error clusters detected — runs within each group share identical output, but the groups differ from each other.',
     parallelBanner: 'Some runs of this command overlapped in time (parallel execution).',
@@ -266,6 +269,7 @@ export const en: Dictionary = {
     filePrefix: 'File',
     parallelRun: 'Parallel run',
     gitMetaPrefix: 'Branch',
+    branchUnknown: 'branch unknown',
     commitPrefix: 'commit',
     dirtyTree: 'uncommitted changes present',
     cleanTree: 'working tree clean',

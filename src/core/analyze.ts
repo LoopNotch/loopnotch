@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-import { applyGitStateTracking } from './gitState';
+import { applyGitStateTracking, isBranchInvalidatingEvent } from './gitState';
 import {
   LIMITS,
   type AgentName,
@@ -49,7 +49,15 @@ function commitsMatch(a: string, b: string): boolean {
 
 function effectiveCheckSeverity(c: CheckAssessment): number {
   if (c.freshness === 'needs_attention') return 0;
-  if (c.successOnDifferentBranch || c.freshness === 'different_branch') return 1;
+  if (
+    c.successOnDifferentBranch ||
+    c.freshness === 'different_branch' ||
+    (c.recoveryBranchComparison === 'unknown' &&
+      (c.recoveryBranchMissingSide === 'pass' ||
+        c.recoveryBranchMissingSide === 'error'))
+  ) {
+    return 1;
+  }
   return FRESHNESS_SEVERITY[c.freshness];
 }
 
@@ -183,9 +191,13 @@ function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
 } {
   let latestGitBranch: string | null = null;
   for (let i = scopeEventsByCompletion.length - 1; i >= 0; i--) {
-    const branch = scopeEventsByCompletion[i]!.gitBranch;
-    if (typeof branch === 'string' && branch.trim()) {
-      latestGitBranch = branch.trim();
+    const e = scopeEventsByCompletion[i]!;
+    const branch = normBranch(e.gitBranch);
+    if (branch) {
+      latestGitBranch = branch;
+      break;
+    }
+    if (isBranchInvalidatingEvent(e)) {
       break;
     }
   }
@@ -202,6 +214,9 @@ function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
     }
     if (commit) {
       latestGitCommit = commit;
+      break;
+    }
+    if (isBranchInvalidatingEvent(e)) {
       break;
     }
     if (
@@ -578,12 +593,12 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         recoveryBranchComparison = 'unknown';
         recoveryBranchMissingSide = 'pass';
         successOnDifferentBranch = false;
-        recoveredAfterFailure = true;
+        recoveredAfterFailure = false;
       } else if (hasUnknownErrorBranch) {
         recoveryBranchComparison = 'unknown';
         recoveryBranchMissingSide = lastBranch !== null ? 'error' : 'both';
         successOnDifferentBranch = false;
-        recoveredAfterFailure = true;
+        recoveredAfterFailure = lastBranch === null;
       } else {
         recoveryBranchComparison = 'same';
         recoveryBranchMissingSide = null;

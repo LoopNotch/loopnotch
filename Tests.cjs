@@ -308,4 +308,44 @@ assert.equal(tutSorted[2].cmd, 'npm run typecheck');
 const tutBrief = engine.buildCaseHandoff(tutSorted[0], 'brief', { locale: 'en' }).text;
 assert.ok(!tutBrief.includes('69,800') && !tutBrief.includes('0.1614') && !tutBrief.includes('$'));
 
-console.log('33 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 4 LoopNotch 0.4.0 regressions)');
+// 18. FAIL -> silent git switch -> PASS resets both branch and commit and keeps check open
+const silentSwitchLog = [
+  JSON.stringify({
+    type: 'session_meta',
+    payload: {
+      id: 's-silent-switch',
+      cwd: '/demo/sample',
+      git: { branch: 'feat/auth', commit_hash: '1111111aaaa' },
+    },
+  }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pytest"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:02Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nOutput:\nAssertionError' } }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:10Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: '{"cmd":"git switch -q main"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:11Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\n' } }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:20Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: '{"cmd":"pytest"}' } }),
+  JSON.stringify({ timestamp: '2026-12-15T10:00:22Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 0\nOutput:\n1 passed' } }),
+].join('\n');
+const silentSwitchReport = engine.analyze(engine.parseLogContent(silentSwitchLog, 1, 'silent-switch.jsonl').events);
+const silentPytest = silentSwitchReport.groups.find((gr) => gr.cmd === 'pytest');
+const silentSwitchCmd = silentSwitchReport.groups.find((gr) => gr.cmd === 'git switch -q main');
+assert.equal(silentSwitchCmd.runs[0].gitBranch, null);
+assert.equal(silentSwitchCmd.runs[0].gitCommit, null);
+assert.equal(silentPytest.runs[0].gitBranch, 'feat/auth');
+assert.equal(silentPytest.runs[0].gitCommit, '1111111aaaa');
+assert.equal(silentPytest.runs[1].gitBranch, null);
+assert.equal(silentPytest.runs[1].gitCommit, null);
+assert.equal(silentSwitchReport.projects[0].latestGitBranch, null);
+assert.equal(silentSwitchReport.projects[0].latestGitCommit, null);
+assert.equal(silentPytest.recoveredAfterFailure, false);
+assert.equal(silentPytest.recoveryBranchComparison, 'unknown');
+assert.equal(silentPytest.recoveryBranchMissingSide, 'pass');
+assert.equal(silentPytest.freshness, 'version_unknown');
+assert.equal(engine.isOpenVerificationGroup(silentPytest), true);
+const silentSel = engine.getDefaultSelection(silentSwitchReport);
+assert.deepEqual(silentSel.selectedGroupKeys, [silentPytest.key]);
+const silentBriefRu = engine.buildCaseHandoff(silentPytest, 'brief', { locale: 'ru' }).text;
+assert.ok(!silentBriefRu.includes('feat/auth'));
+assert.ok(!silentBriefRu.includes('на другой ветке'));
+assert.ok(silentBriefRu.includes('ветку успешного запуска установить нельзя'));
+
+console.log('34 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 regressions)');

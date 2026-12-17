@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it } from 'vitest';
 import { parseBatch, parseLogContent } from '../src/adapters';
+import { isOpenVerificationGroup } from '../src/ccusage/index';
+import { analyze } from '../src/core/analyze';
 import {
   fnv1aHash,
   normalizeErrorOutput,
@@ -1298,5 +1300,110 @@ describe('0.3 adapter upgrades', () => {
       sessionIdSource: 'file_hash',
       fileHash: agFallbackRes.fileHash,
     });
+  });
+
+  it('distinguishes explicit vs carried-over Claude gitBranch and resets branch on silent switch', () => {
+    const claudeSilentSwitch = [
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        gitBranch: 'feat/auth',
+        timestamp: '2026-12-15T10:00:00Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'pytest' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:02Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b1', is_error: true, content: 'AssertionError' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        timestamp: '2026-12-15T10:00:10Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'git switch -q other' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:11Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b2', is_error: false, content: '' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        timestamp: '2026-12-15T10:00:20Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: 'pytest' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:22Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b3', is_error: false, content: '1 passed' }],
+        },
+      }),
+    ].join('\n');
+
+    const parsed = parseLogContent(claudeSilentSwitch, 1, 'claude-silent.jsonl');
+    expect(parsed.events).toHaveLength(3);
+    expect(parsed.events[0]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'record' });
+    expect(parsed.events[1]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'session_meta' });
+    expect(parsed.events[2]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'session_meta' });
+
+    const report = analyze(parsed.events);
+    const pytestGroup = report.groups.find((g) => g.cmd === 'pytest')!;
+    const switchGroup = report.groups.find((g) => g.cmd === 'git switch -q other')!;
+    expect(switchGroup.runs[0]!.gitBranch).toBeNull();
+    expect(switchGroup.runs[0]!.gitCommit).toBeNull();
+    expect(pytestGroup.runs[0]!.gitBranch).toBe('feat/auth');
+    expect(pytestGroup.runs[1]!.gitBranch).toBeNull();
+    expect(pytestGroup.runs[1]!.gitCommit).toBeNull();
+    expect(report.projects[0]!.latestGitBranch).toBeNull();
+    expect(report.projects[0]!.latestGitCommit).toBeNull();
+    expect(pytestGroup.recoveredAfterFailure).toBe(false);
+    expect(pytestGroup.recoveryBranchComparison).toBe('unknown');
+    expect(pytestGroup.recoveryBranchMissingSide).toBe('pass');
+    expect(isOpenVerificationGroup(pytestGroup)).toBe(true);
+
+    // Later record with explicit gitBranch restores branch cleanly
+    const withFreshRecord = [
+      claudeSilentSwitch,
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        gitBranch: 'other',
+        timestamp: '2026-12-15T10:00:30Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b4', name: 'Bash', input: { command: 'npm test' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:32Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b4', is_error: false, content: 'ok' }],
+        },
+      }),
+    ].join('\n');
+
+    const restored = analyze(parseLogContent(withFreshRecord, 1, 'claude-restored.jsonl').events);
+    expect(restored.projects[0]!.latestGitBranch).toBe('other');
+    expect(restored.groups.find((g) => g.cmd === 'npm test')!.last.gitBranch).toBe('other');
   });
 });
