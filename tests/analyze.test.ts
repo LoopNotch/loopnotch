@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { parseLogContent } from '../src/adapters';
 import { isOpenVerificationGroup } from '../src/ccusage/index';
 import { analyze, stripRawOutputsForUi } from '../src/core/analyze';
-import { applyGitStateTracking, isBranchInvalidatingEvent } from '../src/core/gitState';
+import {
+  applyGitStateTracking,
+  isBranchInvalidatingEvent,
+  isCommitInvalidatingEvent,
+} from '../src/core/gitState';
 import { LIMITS, type AgentName, type RunEvent, type RunStatus } from '../src/core/types';
 import { isVerificationCommand } from '../src/core/verifyCmd';
 import { buildCaseHandoff, buildReportHandoff, getDefaultSelection } from '../src/handoff/index';
@@ -893,13 +897,14 @@ describe('analyze', () => {
     // Unconfirmed recovery check sorts at open priority tier 1 ahead of matches_known_version
     expect(restoredReport.projects[0]!.checks.map((c) => c.cmd)).toEqual(['pytest', 'npm test']);
 
-    // Case 2: harmless output redirections & &&-chained silent switches
+    // Case 2: harmless output redirections, &&-chained, and ;-chained silent switches
     const chainedCases = [
       'git checkout other >/dev/null 2>&1',
       'git switch -q other 2>/dev/null',
       'git switch -q other &>/dev/null',
       'git switch -q other 1>/dev/null 2>&1',
       'git switch -q other && echo ok',
+      'git switch -q main; echo ok',
       'cd /repo/app && git switch -q other',
       'git checkout -qb new-branch',
       'git checkout -',
@@ -943,7 +948,9 @@ describe('analyze', () => {
       { cmd: 'git --git-dir=/other/.git switch -q main', status: 'ok', output: '' },
       { cmd: 'git --work-tree=/other switch -q main', status: 'ok', output: '' },
       { cmd: 'cd /other/repo && git switch -q main', status: 'ok', output: '' },
-      { cmd: 'git switch -q main; echo ok', status: 'ok', output: 'ok' },
+      { cmd: 'git checkout HEAD -- src/app.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout --', status: 'ok', output: '' },
+      { cmd: 'git switch -q', status: 'ok', output: '' },
     ];
 
     for (const tc of nonClearingCases) {
@@ -1067,5 +1074,251 @@ describe('analyze', () => {
       kind: 'confirmed',
       tone: 'success',
     });
+  });
+
+  it('handles 0.4.2 compound/semicolon/trailing/wrapped switches, compound-sha, same-branch commits, and late-event protection', () => {
+    const t = 1_700_000_000_000;
+
+    // 1. All 15 audit switch scenarios + shell wrapper & checkout -- variants
+    const buildAuditLog = (switchCmd: string, exitCode: number, switchOutput = '', commitHash?: string) =>
+      [
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:00Z',
+          type: 'session_meta',
+          payload: {
+            id: 'atlas-1',
+            cwd: '/atlas',
+            git: {
+              branch: 'feat/auth-refresh',
+              ...(commitHash ? { commit_hash: commitHash } : {}),
+            },
+          },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:01Z',
+          type: 'response_item',
+          payload: { type: 'function_call', name: 'exec_command', call_id: 'a', arguments: '{"cmd":"pytest -q"}' },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:02Z',
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: 'a', output: 'Process exited with code 1\nOutput:\nFAILED' },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:03Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call',
+            name: 'exec_command',
+            call_id: 'b',
+            arguments: JSON.stringify({ cmd: switchCmd }),
+          },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:04Z',
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            call_id: 'b',
+            output: `Process exited with code ${exitCode}\nOutput:\n${switchOutput}`,
+          },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:05Z',
+          type: 'response_item',
+          payload: { type: 'function_call', name: 'exec_command', call_id: 'c', arguments: '{"cmd":"pytest -q"}' },
+        }),
+        JSON.stringify({
+          timestamp: '2026-12-01T10:00:06Z',
+          type: 'response_item',
+          payload: { type: 'function_call_output', call_id: 'c', output: 'Process exited with code 0\nOutput:\n1 passed' },
+        }),
+      ].join('\n');
+
+    const invalidateAuditCases: Array<{
+      name: string;
+      cmd: string;
+      exitCode: number;
+      output?: string;
+      expectedBranch: string | null;
+      commitHash?: string;
+    }> = [
+      { name: 'original', cmd: 'git switch -q main', exitCode: 0, expectedBranch: null },
+      { name: 'cwd', cmd: 'git -C /atlas switch -q main', exitCode: 0, expectedBranch: null },
+      { name: 'same-dir', cmd: 'git -C . switch -q main', exitCode: 0, expectedBranch: null },
+      { name: 'double-dash', cmd: 'git switch -q -- main', exitCode: 0, expectedBranch: null },
+      { name: 'explicit', cmd: 'git switch -q main && git branch --show-current', exitCode: 0, output: 'main', expectedBranch: 'main' },
+      { name: 'switch-and-ok', cmd: 'git switch -q main && echo ready', exitCode: 0, output: 'ready', expectedBranch: null },
+      { name: 'semicolon', cmd: 'git switch -q main; echo ready', exitCode: 0, output: 'ready', expectedBranch: null },
+      { name: 'trailing', cmd: 'git checkout main --', exitCode: 0, expectedBranch: null },
+      { name: 'wrapped', cmd: 'bash -lc "git switch -q main"', exitCode: 0, expectedBranch: null },
+      { name: 'compound', cmd: 'git switch -q main && false', exitCode: 1, expectedBranch: null },
+      { name: 'chained', cmd: 'git switch -q main && pytest -q', exitCode: 1, expectedBranch: null },
+      { name: 'compound-semicolon-fail', cmd: 'git switch -q main; false', exitCode: 1, expectedBranch: null },
+      { name: 'compound-sha', cmd: 'git switch -q main && false', exitCode: 1, expectedBranch: null, commitHash: '9fb62f671c96c02889428c0a1849287dcdfa3697' },
+      { name: 'wrapped-compound-fail', cmd: 'bash -lc "git switch -q main && false"', exitCode: 1, expectedBranch: null },
+      { name: 'env-wrapped', cmd: '/usr/bin/env bash -l -c "git switch -q main"', exitCode: 0, expectedBranch: null },
+      { name: 'command-sh-wrapped', cmd: 'command /bin/sh -ec "git switch -q main"', exitCode: 0, expectedBranch: null },
+      { name: 'lexical-dot-cwd', cmd: 'git -C /atlas/sub/.. switch -q main', exitCode: 0, expectedBranch: null },
+    ];
+
+    for (const tc of invalidateAuditCases) {
+      const log = buildAuditLog(tc.cmd, tc.exitCode, tc.output ?? '', tc.commitHash);
+      const report = analyze(parseLogContent(log, 1, `${tc.name}.jsonl`).events);
+      const g = report.groups.find((gr) => gr.cmd === 'pytest -q')!;
+      expect(g.runs).toHaveLength(2);
+      expect(g.runs[0]!.gitBranch, tc.name).toBe('feat/auth-refresh');
+      expect(g.runs[1]!.gitBranch, tc.name).toBe(tc.expectedBranch);
+      expect(g.runs[1]!.gitCommit, tc.name).toBeNull();
+      expect(report.projects[0]!.latestGitBranch, tc.name).toBe(tc.expectedBranch);
+      expect(report.projects[0]!.latestGitCommit, tc.name).toBeNull();
+      expect(g.recoveredAfterFailure, tc.name).toBe(false);
+      expect(isOpenVerificationGroup(g), tc.name).toBe(true);
+      expect(getFilterCounts(report.groups).unresolved, tc.name).toBe(1);
+      if (tc.expectedBranch === null) {
+        expect(g.freshness, tc.name).toBe('version_unknown');
+        const briefRu = buildCaseHandoff(g, 'brief', { locale: 'ru' }).text;
+        expect(briefRu, tc.name).not.toContain('совпадает известная версия кода');
+        expect(briefRu, tc.name).not.toContain('та же ветка, коммит неизвестен');
+      } else {
+        expect(g.freshness, tc.name).toBe('same_branch_commit_unknown');
+      }
+    }
+
+    const preserveAuditCases: Array<{ name: string; cmd: string; exitCode: number; output?: string }> = [
+      { name: 'echo', cmd: "echo 'git switch -q main'", exitCode: 0 },
+      { name: 'paths', cmd: 'git checkout -- file', exitCode: 0 },
+      { name: 'checkout-head-paths', cmd: 'git checkout HEAD -- file', exitCode: 0 },
+      { name: 'checkout-bare-dashdash', cmd: 'git checkout --', exitCode: 0 },
+      { name: 'failure', cmd: 'git switch -q missing-branch', exitCode: 128 },
+      { name: 'failed-before', cmd: 'false && git switch -q main', exitCode: 1 },
+      { name: 'wrapped-echo', cmd: 'bash -lc "echo \'git switch -q main\'"', exitCode: 0 },
+      { name: 'wrapped-paths', cmd: 'bash -lc "git checkout -- file"', exitCode: 0 },
+      { name: 'wrapped-failure', cmd: 'bash -lc "git switch -q missing"', exitCode: 128 },
+      { name: 'wrapped-dynamic-var', cmd: "bash -lc 'git switch -q $TARGET_BRANCH'", exitCode: 0 },
+      { name: 'wrapped-subshell', cmd: "bash -lc 'git switch -q $(echo main)'", exitCode: 0 },
+      { name: 'wrapped-depth-2', cmd: 'bash -lc "bash -lc \'git switch -q main\'"', exitCode: 0 },
+      { name: 'non-ok-branch-stdout-untrusted', cmd: 'git branch --show-current', exitCode: 1, output: 'main' },
+    ];
+
+    for (const tc of preserveAuditCases) {
+      const log = buildAuditLog(tc.cmd, tc.exitCode, tc.output ?? '');
+      const report = analyze(parseLogContent(log, 1, `${tc.name}.jsonl`).events);
+      const g = report.groups.find((gr) => gr.cmd === 'pytest -q')!;
+      expect(g.runs[1]!.gitBranch, tc.name).toBe('feat/auth-refresh');
+      expect(g.recoveredAfterFailure, tc.name).toBe(true);
+      expect(isOpenVerificationGroup(g), tc.name).toBe(false);
+    }
+
+    // 2. Two known commits on the same branch:
+    // aaa1111 pass -> bbb2222 project state => different_commit & open
+    const sameBranchOlderCommit = analyze([
+      makeEvent({ sessionId: 's-sha', cwd: '/repo', cmd: 'pytest -q', status: 'ok', gitBranch: 'main', gitCommit: 'aaa1111', gitSource: 'record', startedAt: t }),
+      makeEvent({ sessionId: 's-sha', cwd: '/repo', cmd: 'git rev-parse HEAD', status: 'ok', output: 'bbb2222', gitBranch: 'main', gitCommit: 'bbb2222', gitSource: 'record', startedAt: t + 1000 }),
+    ]);
+    const sameBranchCheck = sameBranchOlderCommit.groups.find((g) => g.cmd === 'pytest -q')!;
+    expect(sameBranchCheck.freshness).toBe('different_commit');
+    expect(isOpenVerificationGroup(sameBranchCheck)).toBe(true);
+
+    // fail at aaa1111 -> pass at bbb2222 on same branch => recoveredAfterFailure & matches_known_version
+    const sameBranchFix = analyze([
+      makeEvent({ sessionId: 's-sha2', cwd: '/repo', cmd: 'pytest -q', status: 'error', output: 'err', gitBranch: 'main', gitCommit: 'aaa1111', gitSource: 'record', startedAt: t }),
+      makeEvent({ sessionId: 's-sha2', cwd: '/repo', cmd: 'pytest -q', status: 'ok', output: 'ok', gitBranch: 'main', gitCommit: 'bbb2222', gitSource: 'record', startedAt: t + 1000 }),
+    ]);
+    const fixedGroup = sameBranchFix.groups.find((g) => g.cmd === 'pytest -q')!;
+    expect(fixedGroup.recoveredAfterFailure).toBe(true);
+    expect(fixedGroup.freshness).toBe('matches_known_version');
+    expect(isOpenVerificationGroup(fixedGroup)).toBe(false);
+
+    // 3. Late-completing pre-switch event must never overwrite post-switch state in applyGitStateTracking or resolveProjectGitState
+    const lateReport = analyze([
+      makeEvent({
+        sessionId: 's-late',
+        cwd: '/repo',
+        cmd: 'npm run lint',
+        status: 'ok',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: '1111111',
+        gitSource: 'session_meta',
+        startedAt: t + 100,
+        completedAt: t + 5000, // completes AFTER switch and AFTER explicit post-switch check
+      }),
+      makeEvent({
+        sessionId: 's-late',
+        cwd: '/repo',
+        cmd: 'git switch -q main && git branch --show-current',
+        status: 'ok',
+        output: 'main',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: '1111111',
+        gitSource: 'session_meta',
+        startedAt: t + 1000,
+        completedAt: t + 1500,
+      }),
+      makeEvent({
+        sessionId: 's-late',
+        cwd: '/repo',
+        cmd: 'pytest -q',
+        status: 'ok',
+        gitBranch: 'feat/auth-refresh',
+        gitCommit: '1111111',
+        gitSource: 'session_meta',
+        startedAt: t + 2000,
+        completedAt: t + 2500,
+      }),
+    ]);
+    expect(lateReport.projects[0]!.latestGitBranch).toBe('main');
+    expect(lateReport.projects[0]!.latestGitCommit).toBeNull();
+    expect(lateReport.groups.find((g) => g.cmd === 'pytest -q')!.last.gitBranch).toBe('main');
+    expect(lateReport.groups.find((g) => g.cmd === 'pytest -q')!.last.gitCommit).toBeNull();
+    expect(lateReport.groups.find((g) => g.cmd === 'npm run lint')!.freshness).toBe('different_branch');
+
+    // Same-startedAt tie: late-completing non-git event must not overwrite switch
+    const sameStartTie = [
+      makeEvent({ sessionId: 's-tie', cwd: '/repo', cmd: 'git switch -q main', status: 'ok', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t, completedAt: t + 100 }),
+      makeEvent({ sessionId: 's-tie', cwd: '/repo', cmd: 'npm run lint', status: 'ok', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t, completedAt: t + 5000 }),
+      makeEvent({ sessionId: 's-tie', cwd: '/repo', cmd: 'pytest -q', status: 'ok', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 200, completedAt: t + 300 }),
+    ];
+    applyGitStateTracking(sameStartTie);
+    expect(sameStartTie[2]!.gitBranch).toBeNull();
+    expect(sameStartTie[2]!.gitCommit).toBeNull();
+    const tieReport = analyze(sameStartTie);
+    expect(tieReport.projects[0]!.latestGitBranch).toBeNull();
+    expect(tieReport.projects[0]!.latestGitCommit).toBeNull();
+
+    // Commit invalidation helper matches compound/wrapped/switch rules
+    expect(
+      isCommitInvalidatingEvent(
+        makeEvent({ cmd: 'git switch -q main && git branch --show-current', status: 'ok', gitBranch: 'main', gitCommit: null })
+      )
+    ).toBe(true);
+    expect(
+      isCommitInvalidatingEvent(
+        makeEvent({ cmd: 'bash -lc "git reset --hard HEAD~1 && false"', status: 'error', gitCommit: null })
+      )
+    ).toBe(true);
+    expect(
+      isCommitInvalidatingEvent(
+        makeEvent({ cmd: 'echo "git commit -m test"', status: 'ok', gitCommit: null })
+      )
+    ).toBe(false);
+
+    // 4. Codex turn_context vs session_meta: no stale commit_hash across switch & no stale session_meta override
+    const codexTurnLog = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-turn', cwd: '/repo', git: { branch: 'feat/a', commit_hash: '1111111' } } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:01Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:02Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nOutput:\nFAIL' } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:03Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: '{"cmd":"git switch -q main"}' } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:04Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\n' } }),
+      // turn_context switches to feat/a without commit_hash, followed by repeated stale session_meta
+      JSON.stringify({ type: 'turn_context', payload: { cwd: '/repo', git: { branch: 'feat/a' } } }),
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-turn', cwd: '/repo', git: { branch: 'feat/a', commit_hash: '1111111' } } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:05Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-01T10:00:06Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 0\nOutput:\n1 passed' } }),
+    ].join('\n');
+    const codexTurnReport = analyze(parseLogContent(codexTurnLog, 1, 'cx-turn.jsonl').events);
+    const codexTurnPytest = codexTurnReport.groups.find((g) => g.cmd === 'pytest -q')!;
+    expect(codexTurnPytest.runs[1]!.gitBranch).toBe('feat/a');
+    expect(codexTurnPytest.runs[1]!.gitCommit ?? null).toBeNull();
   });
 });

@@ -139,11 +139,24 @@ export function createCodexParser(
   let currentGitBranch: string | null = null;
   let currentGitCommit: string | null = null;
   let currentGitSource: GitMetadataSource = null;
+  let hasTurnContextGit = false;
+  let hasFreshTurnGit = false;
   let skippedCalls = 0;
 
-  const updateGitFromMeta = (gitObj: unknown) => {
+  const updateGitFromMeta = (gitObj: unknown, isTurnContext: boolean) => {
     const meta = extractGitMeta(gitObj);
     if (!meta) return;
+    if (isTurnContext) {
+      currentGitBranch = meta.branch;
+      currentGitCommit = meta.commit;
+      currentGitSource = 'session_meta';
+      hasTurnContextGit = true;
+      hasFreshTurnGit = true;
+      return;
+    }
+    if (hasTurnContextGit) {
+      return;
+    }
     if (meta.branch) {
       if (currentGitBranch !== null && currentGitBranch !== meta.branch && !meta.commit) {
         currentGitCommit = null;
@@ -156,6 +169,17 @@ export function createCodexParser(
     currentGitSource = 'session_meta';
   };
 
+  const consumeGitSource = (): GitMetadataSource => {
+    if (currentGitBranch === null && currentGitCommit === null) {
+      return null;
+    }
+    if (hasFreshTurnGit) {
+      hasFreshTurnGit = false;
+      return 'record';
+    }
+    return currentGitSource;
+  };
+
   return {
     feed(record: Record<string, unknown>, lineNumber: number): void {
       const type = record.type;
@@ -163,10 +187,18 @@ export function createCodexParser(
 
       if (type === 'session_meta' && payload) {
         detected = true;
-        if (typeof payload.id === 'string' && payload.id.trim()) {
-          currentSessionId = payload.id.trim();
-        } else if (typeof payload.session_id === 'string' && payload.session_id.trim()) {
-          currentSessionId = payload.session_id.trim();
+        const nextSessionId =
+          typeof payload.id === 'string' && payload.id.trim()
+            ? payload.id.trim()
+            : typeof payload.session_id === 'string' && payload.session_id.trim()
+              ? payload.session_id.trim()
+              : '';
+        if (nextSessionId) {
+          if (currentSessionId && nextSessionId !== currentSessionId) {
+            hasTurnContextGit = false;
+            hasFreshTurnGit = false;
+          }
+          currentSessionId = nextSessionId;
         }
         if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
           currentCwd = payload.cwd.trim();
@@ -180,7 +212,7 @@ export function createCodexParser(
         ) {
           currentModel = payload.model_provider.trim();
         }
-        updateGitFromMeta(payload.git);
+        updateGitFromMeta(payload.git, false);
         return;
       }
 
@@ -192,7 +224,7 @@ export function createCodexParser(
         if (typeof payload.model === 'string' && payload.model.trim()) {
           currentModel = payload.model.trim();
         }
-        updateGitFromMeta(payload.git);
+        updateGitFromMeta(payload.git, true);
         return;
       }
 
@@ -288,14 +320,15 @@ export function createCodexParser(
           callRef: ref,
           resultRef: resolved.statusReason === 'background_running' ? null : ref,
         };
+        const evGitSource = consumeGitSource();
         if (currentGitBranch !== null) {
           ev.gitBranch = currentGitBranch;
         }
         if (currentGitCommit !== null) {
           ev.gitCommit = currentGitCommit;
         }
-        if (currentGitSource !== null) {
-          ev.gitSource = currentGitSource;
+        if (evGitSource !== null) {
+          ev.gitSource = evGitSource;
         }
 
         events.push(ev);
@@ -344,7 +377,7 @@ export function createCodexParser(
           model: currentModel,
           gitBranch: currentGitBranch,
           gitCommit: currentGitCommit,
-          gitSource: currentGitSource,
+          gitSource: consumeGitSource(),
         });
         return;
       }
@@ -377,7 +410,7 @@ export function createCodexParser(
           model: currentModel,
           gitBranch: currentGitBranch,
           gitCommit: currentGitCommit,
-          gitSource: currentGitSource,
+          gitSource: consumeGitSource(),
         });
         return;
       }

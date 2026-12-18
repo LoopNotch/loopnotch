@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-import { applyGitStateTracking, isBranchInvalidatingEvent } from './gitState';
+import {
+  applyGitStateTracking,
+  isBranchInvalidatingEvent,
+  isCommitInvalidatingEvent,
+} from './gitState';
 import {
   LIMITS,
   type AgentName,
@@ -17,10 +21,6 @@ import {
 } from './types';
 import { isVerificationCommand } from './verifyCmd';
 
-const COMMIT_INVALIDATING_CMD_RE =
-  /(?:^|\s|&&|;)git\s+(?:-[^\s]+\s+)*(?:pull|rebase|merge|reset|cherry-pick)(?:\s|$)/i;
-const COMMIT_SUBCMD_RE =
-  /(?:^|\s|&&|;)git\s+(?:-[^\s]+\s+)*commit(?:\s|$)/i;
 const HEX_SHA_RE = /^[0-9a-f]{7,40}$/;
 
 const FRESHNESS_SEVERITY: Record<CheckFreshness, number> = {
@@ -185,13 +185,31 @@ function computeCheckFreshness(params: {
   return 'version_unknown';
 }
 
-function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
+function isGitTimelineEvent(e: RunEvent): boolean {
+  return (
+    e.gitSource === 'git_command' ||
+    isBranchInvalidatingEvent(e) ||
+    isCommitInvalidatingEvent(e)
+  );
+}
+
+function compareForProjectGitState(a: RunEvent, b: RunEvent): number {
+  if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+  const aGit = isGitTimelineEvent(a) ? 1 : 0;
+  const bGit = isGitTimelineEvent(b) ? 1 : 0;
+  if (aGit !== bGit) return aGit - bGit;
+  return compareByCompletion(a, b);
+}
+
+function resolveProjectGitState(scopeEvents: RunEvent[]): {
   latestGitBranch: string | null;
   latestGitCommit: string | null;
 } {
+  const ordered = [...scopeEvents].sort(compareForProjectGitState);
+
   let latestGitBranch: string | null = null;
-  for (let i = scopeEventsByCompletion.length - 1; i >= 0; i--) {
-    const e = scopeEventsByCompletion[i]!;
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const e = ordered[i]!;
     const branch = normBranch(e.gitBranch);
     if (branch) {
       latestGitBranch = branch;
@@ -203,8 +221,8 @@ function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
   }
 
   let latestGitCommit: string | null = null;
-  for (let i = scopeEventsByCompletion.length - 1; i >= 0; i--) {
-    const e = scopeEventsByCompletion[i]!;
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const e = ordered[i]!;
     const branch = normBranch(e.gitBranch);
     const commit =
       typeof e.gitCommit === 'string' && e.gitCommit.trim() ? e.gitCommit.trim() : null;
@@ -216,14 +234,7 @@ function resolveProjectGitState(scopeEventsByCompletion: RunEvent[]): {
       latestGitCommit = commit;
       break;
     }
-    if (isBranchInvalidatingEvent(e)) {
-      break;
-    }
-    if (
-      e.status === 'ok' &&
-      (COMMIT_INVALIDATING_CMD_RE.test(e.cmd) ||
-        (COMMIT_SUBCMD_RE.test(e.cmd) && !/--dry-run\b/.test(e.cmd)))
-    ) {
+    if (isBranchInvalidatingEvent(e) || isCommitInvalidatingEvent(e)) {
       break;
     }
   }
@@ -732,8 +743,8 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
   for (const [scope, projectId] of projectIdsByScope.entries()) {
     const scopeKind = scopeKindsByScope.get(scope)!;
     const projectGroups = groups.filter((g) => g.projectId === projectId);
-    const scopeByCompletion = scopeCompletionEvents.get(scope) ?? [];
-    const { latestGitBranch, latestGitCommit } = resolveProjectGitState(scopeByCompletion);
+    const scopeEvents = eventsByScope.get(scope) ?? [];
+    const { latestGitBranch, latestGitCommit } = resolveProjectGitState(scopeEvents);
 
     const checks: CheckAssessment[] = [];
     for (const g of projectGroups) {
