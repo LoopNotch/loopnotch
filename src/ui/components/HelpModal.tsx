@@ -9,6 +9,7 @@ import {
 import { copyTextExplicitly } from '../../handoff/index';
 import type { Dictionary, Locale } from '../../i18n/index';
 import { formatBytes, formatFiles, getFreshnessTone } from '../utils';
+import { APP_VERSION } from '../../version';
 import { CloseIcon, CopyIcon, WarningIcon } from './Icons';
 
 interface HelpModalProps {
@@ -31,7 +32,7 @@ const FRESHNESS_ORDER: readonly CheckFreshness[] = [
   'version_unknown',
 ] as const;
 
-const LOOPNOTCH_VERSION = '0.4.0';
+const LOOPNOTCH_VERSION = APP_VERSION;
 
 function buildAnonymizedFeedbackTemplate(params: {
   locale: Locale;
@@ -283,8 +284,12 @@ export function HelpModal({
           </section>
           <section>
             <h3>LoopNotch · MPL 2.0</h3>
-            <p>{locale === 'ru' ? 'Исходный код версии 0.4.0' : 'Source for version 0.4.0'}</p>
-            <code>github.com/LoopNotch/loopnotch/tree/v0.4.0</code>
+            <p>
+              {locale === 'ru'
+                ? `Исходный код версии ${APP_VERSION}`
+                : `Source for version ${APP_VERSION}`}
+            </p>
+            <code>{`github.com/LoopNotch/loopnotch/tree/v${APP_VERSION}`}</code>
           </section>
         </div>
 

@@ -4,9 +4,9 @@
 
 LoopNotch сравнивает команды из разных сессий ИИ-агентов, группирует одинаковые ошибки и показывает, на какой ветке прошёл тест. Подготовьте сводку следующему агенту или добавьте отчёт ccusage, чтобы выбрать, какую сессию проверить первой.
 
-[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.0/LoopNotch.html) · [Релиз v0.4.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.0) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
+[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.1/LoopNotch.html) · [Релиз v0.4.1](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.1) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
 
-**Новое в 0.4.0.** [Попробуйте пример с ccusage](https://loopnotch.github.io/ccusage/?lang=ru). Сравните две открытые проверки на вымышленных данных без установки CLI и загрузки своих журналов.
+**Новое в 0.4.1.** Тихое переключение ветки (`git switch -q main`, `git checkout -q ...`, `--detach`) сбрасывает устаревшие данные ветки и коммита до появления свежих сведений Git, чтобы успешный прогон на другой ветке не закрывал исходную ошибку; блок «Последняя успешная проверка» явно предупреждает «Ветка неизвестна — актуальность не подтверждена»; добавлена поддержка экспорта OpenCode V2 (`opencode session export`). [Разбор смены ветки](https://loopnotch.github.io/branch-switch/?lang=ru) · [Пример с ccusage](https://loopnotch.github.io/ccusage/?lang=ru).
 
 Откройте `LoopNotch.html` в настольном браузере по `file://`. Оба встроенных примера работают без интернета, установки, регистрации и ключей API.
 
@@ -30,7 +30,7 @@ LoopNotch сравнивает команды из разных сессий И�
 | --- | --- | --- | --- |
 | Codex | Журнал сессии JSONL (`rollout-*.jsonl`) | Да | Да (точный явный UUID / путь `rollout`) |
 | Claude Code | Журнал проекта JSONL | Да | Да (точное совпадение явного `sessionId`) |
-| OpenCode | Экспорт сессии в JSON | Да | Нет (обычный разбор работает как раньше) |
+| OpenCode | Экспорт сессии в JSON (v1 / v2) | Да | Нет (обычный разбор работает как раньше) |
 | Antigravity · экспериментально | Один транскрипт JSONL на сессию | Да | Нет (обычный разбор работает как раньше) |
 
 [Где искать файлы и формат `ccusage`](docs/formats.ru.md) · [Четыре вымышленных примера](examples/)
@@ -94,7 +94,7 @@ ccusage session --offline --json --no-cost > ccusage-tokens.json
 
 ## Что проверено сейчас, а что предстоит проверить с пользователями
 
-- **Проверено на синтетических / вымышленных данных (0.4.0):** разбор единого `session[]` из `ccusage 20.1.3`, точное сопоставление ID Claude Code и Codex, `--no-cost`, `--mode calculate`, `--mode display` (оговорка про `$0` при ненулевых токенах), неполная цена (`missingPricing` / `unpricedModels`), общие многокомандные сессии, частичные отфильтрованные отчёты, копии файлов и конфликты ID, экранирование недоверенного HTML в JSON, сохранность разбора OpenCode и Antigravity, изоляция сводки и текста Pro, строгий офлайн SHA-256 CSP и отсутствие сетевых запросов при открытии по `file://`.
+- **Проверено на синтетических / вымышленных данных (0.4.1):** сброс ветки и коммита при тихом переключении ветки и detached HEAD (`git switch -q`, `git checkout -q`) с защитой от не-команд, восстановления файлов, чужих каталогов и смешивания проектов; уточнение интерфейса и сводки («Последняя успешная проверка» / «Ветка неизвестна — актуальность не подтверждена»); разбор OpenCode V1 и V2 (`opencode session export`), а также все проверки 0.4.0 (`ccusage 20.1.3` `session[]`, точное сопоставление ID Claude Code и Codex, `--no-cost`, `--mode calculate`, `--mode display`, частичные тарифы, общие сессии, строгий офлайн SHA-256 CSP и отсутствие сетевых запросов по `file://`).
 - **Остаётся проверить на реальных журналах пользователей:** фактическую долю совпадений ID на живых проектах Claude Code и Codex (переименованные файлы, нестандартный `$CODEX_HOME`, архивные сессии), совместимость с версиями `ccusage` новее `20.1.3`, реальное влияние расхода на выбор приоритета и повторное использование / готовность к оплате Pro.
 
 ## Конфиденциальность
@@ -118,11 +118,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.4.0-bundle.zip` с `dist\SHA256SUMS.txt`.)*
+*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.4.1-bundle.zip` с `dist\SHA256SUMS.txt`.)*
 
 Затем проверьте автономный HTML без сети:
 
-1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.4.0-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
+1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.4.1-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
 2. Убедитесь в отсутствии сетевых запросов в DevTools.
 3. Проверьте демо **Atlas**, переключитесь на **Учебный пример (вымышленный)**, включите **Сначала сессии с открытыми проверками**, удалите отчёт `ccusage` (убедившись, что анализ журналов сохранился) и нажмите **Очистить** для полного сброса состояния в памяти.
 
@@ -130,4 +130,4 @@ node Tests.cjs
 
 ## Лицензия
 
-LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.4.0](https://github.com/LoopNotch/loopnotch/tree/v0.4.0). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).
+LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.4.1](https://github.com/LoopNotch/loopnotch/tree/v0.4.1). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).

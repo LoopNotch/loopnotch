@@ -36,6 +36,10 @@ export interface VerifiedCheckRef {
   resultRef: string | null;
   gitBranch?: string | null;
   gitCommit?: string | null;
+  freshness?: CheckFreshness | null;
+  successOnDifferentBranch?: boolean;
+  recoveryBranchComparison?: BranchComparison | null;
+  recoveryBranchMissingSide?: MissingBranchSide;
 }
 
 export interface RunEvent {

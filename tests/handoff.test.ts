@@ -6,6 +6,7 @@ import { analyze } from '../src/core/analyze';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { detectInitialLocale, getDictionary } from '../src/i18n/index';
+import { APP_VERSION } from '../src/version';
 import {
   buildProInterestText,
   PRO_FEEDBACK_EMAIL,
@@ -890,7 +891,7 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         selectedWorkflows: [] as ProWorkflowKey[],
         willingness: 'unspecified' as ProWillingnessKey,
       });
-      expect(defaultText).toContain('LoopNotch 0.4.0');
+      expect(defaultText).toContain(`LoopNotch ${APP_VERSION}`);
       expect(defaultText).toContain(dict.proInterest.textWorkflowNone);
       expect(defaultText).toContain(dict.proInterest.willingnessOptions.unspecified);
       expect(defaultText).not.toContain(dict.proInterest.willingnessOptions.consider);
@@ -898,13 +899,13 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         expect(defaultText).not.toContain(forbidden);
       }
 
-      // (b) Explicit user selections: includes only chosen options + LoopNotch 0.4.0, never logs/spend/metadata
+      // (b) Explicit user selections: includes only chosen options + current version, never logs/spend/metadata
       const chosenText = buildProInterestText({
         dict,
         selectedWorkflows: ['detectNew', 'handoffDiff'],
         willingness: 'consider',
       });
-      expect(chosenText).toContain('LoopNotch 0.4.0');
+      expect(chosenText).toContain(`LoopNotch ${APP_VERSION}`);
       expect(chosenText).toContain(dict.proInterest.workflowOptions.detectNew);
       expect(chosenText).toContain(dict.proInterest.workflowOptions.handoffDiff);
       expect(chosenText).toContain(dict.proInterest.willingnessOptions.consider);
@@ -983,5 +984,34 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         }
       }
     }
+
+    // When a failing command exists in the same project, the project's lastVerifiedCheck
+    // (pointing to the unknown-branch pytest pass) must also be explicitly qualified as unconfirmed.
+    const twoCmdReport = analyze([
+      ...parseLogContent(codexLog, 1, 'silent.jsonl').events,
+      makeEvent({
+        sessionId: 'Codex/codex-handoff-silent',
+        cwd: '/private/repo',
+        cmd: 'npm run lint',
+        status: 'error',
+        output: 'lint error',
+        startedAt: Date.parse('2026-12-15T10:00:30Z'),
+      }),
+    ]);
+    const lintGroup = twoCmdReport.groups.find((g) => g.cmd === 'npm run lint')!;
+    expect(lintGroup.projectLastVerifiedCheck?.gitBranch).toBeNull();
+
+    const enBrief = buildCaseHandoff(lintGroup, 'brief', { locale: 'en' }).text;
+    const ruBrief = buildCaseHandoff(lintGroup, 'brief', { locale: 'ru' }).text;
+    const enChecklist = buildCaseHandoff(lintGroup, 'checklist', { locale: 'en' }).text;
+    const ruChecklist = buildCaseHandoff(lintGroup, 'checklist', { locale: 'ru' }).text;
+
+    expect(enBrief).toContain('Last successful project check');
+    expect(enBrief).toContain('branch unknown, relevance unconfirmed');
+    expect(enBrief).not.toContain('Latest verified project check');
+    expect(ruBrief).toContain('ветка неизвестна, актуальность не подтверждена');
+    expect(enChecklist).toContain('Last successful check for project 1');
+    expect(enChecklist).toContain('branch unknown, relevance unconfirmed');
+    expect(ruChecklist).toContain('ветка неизвестна, актуальность не подтверждена');
   });
 });

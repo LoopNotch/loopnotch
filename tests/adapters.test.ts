@@ -1407,3 +1407,161 @@ describe('0.3 adapter upgrades', () => {
     expect(restored.groups.find((g) => g.cmd === 'npm test')!.last.gitBranch).toBe('other');
   });
 });
+
+describe('OpenCode V2 session export adapter', () => {
+  it('extracts assistant content shell/bash tool calls, top-level shell messages, location switches, empty outputs, and canceled/running states', () => {
+    const v2Export = JSON.stringify({
+      info: {
+        id: 'ses_v2_demo',
+        projectID: 'proj_1',
+        location: { directory: '/workspace/app' },
+        time: { created: 1767036000000, updated: 1767036060000 },
+      },
+      messages: [
+        {
+          id: 'msg_1',
+          type: 'assistant',
+          model: { providerID: 'anthropic', id: 'claude-sonnet-4-5' },
+          time: { created: 1767036010000 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_v2_fail',
+              name: 'shell',
+              state: {
+                status: 'completed',
+                input: { command: 'pytest -q' },
+                content: [
+                  { type: 'text', text: 'AssertionError: token mismatch' },
+                  { type: 'text', text: 'Exit code: 1' },
+                ],
+                metadata: { status: 'completed', exit: 1, truncated: false },
+              },
+              time: { created: 1767036010000, ran: 1767036010100, completed: 1767036011500 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_empty_fail',
+              name: 'bash',
+              state: {
+                status: 'completed',
+                input: { command: 'npm run lint', workdir: '/workspace/app/web' },
+                content: [
+                  { type: 'text', text: '(no output)' },
+                  { type: 'text', text: 'Exit code: 2' },
+                ],
+                metadata: { exitCode: 2, truncated: true },
+              },
+              time: { created: 1767036012000, completed: 1767036013000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_canceled',
+              name: 'shell',
+              state: {
+                status: 'error',
+                input: { command: 'npm test' },
+                error: { type: 'aborted', message: 'Command interrupted by the user (shell ID: sh_1).' },
+              },
+              time: { created: 1767036014000, completed: 1767036015000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_running',
+              name: 'shell',
+              state: {
+                status: 'completed',
+                input: { command: 'npm run dev' },
+                content: [{ type: 'text', text: 'Command moved to the background (shell ID: sh_bg).' }],
+                metadata: { status: 'running', shellID: 'sh_bg', truncated: false },
+              },
+              time: { created: 1767036016000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_streaming',
+              name: 'shell',
+              state: { status: 'streaming', input: '{"command":"partial' },
+              time: { created: 1767036017000 },
+            },
+          ],
+        },
+        {
+          id: 'msg_loc',
+          type: 'location-switched',
+          location: { directory: '/workspace/app-sub' },
+          time: { created: 1767036020000 },
+        },
+        {
+          id: 'msg_shell_user',
+          type: 'shell',
+          shellID: 'sh_user_1',
+          command: 'pytest -q',
+          status: 'exited',
+          exit: 0,
+          output: { output: '1 passed\n', cursor: 9, size: 9, truncated: false },
+          time: { created: 1767036025000, completed: 1767036026000 },
+        },
+      ],
+    });
+
+    const res = parseLogContent(v2Export, 1, 'opencode-v2.json');
+    expect(res.diagnostic.formats).toEqual(['OpenCode']);
+    expect(res.diagnostic.status).toBe('partial');
+    expect(res.diagnostic.skippedCalls).toBe(1);
+    expect(res.diagnostic.truncatedOutputs).toBe(1);
+    expect(res.events).toHaveLength(5);
+
+    expect(res.events[0]).toMatchObject({
+      agent: 'OpenCode',
+      sessionId: 'OpenCode/ses_v2_demo',
+      callId: 'call_v2_fail',
+      cwd: '/workspace/app',
+      cmd: 'pytest -q',
+      model: 'claude-sonnet-4-5',
+      status: 'error',
+      statusReason: 'exit_nonzero',
+      ok: false,
+      output: 'AssertionError: token mismatch',
+      startedAt: 1767036010100,
+      completedAt: 1767036011500,
+    });
+
+    expect(res.events[1]).toMatchObject({
+      callId: 'call_v2_empty_fail',
+      cwd: '/workspace/app/web',
+      cmd: 'npm run lint',
+      status: 'error',
+      statusReason: 'exit_nonzero',
+      output: '',
+      outputTruncated: true,
+    });
+
+    expect(res.events[2]).toMatchObject({
+      callId: 'call_v2_canceled',
+      cmd: 'npm test',
+      status: 'canceled',
+      statusReason: 'canceled',
+      ok: null,
+    });
+
+    expect(res.events[3]).toMatchObject({
+      callId: 'call_v2_running',
+      cmd: 'npm run dev',
+      status: 'unknown',
+      statusReason: 'background_running',
+      completedAt: null,
+      resultRef: null,
+    });
+
+    expect(res.events[4]).toMatchObject({
+      callId: 'sh_user_1',
+      cwd: '/workspace/app-sub',
+      cmd: 'pytest -q',
+      status: 'ok',
+      statusReason: 'exit_zero',
+      ok: true,
+      output: '1 passed',
+    });
+  });
+});

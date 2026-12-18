@@ -8,6 +8,7 @@ import type {
   HandoffSelectionState,
   SafeCaseFact,
   SafeCheckRow,
+  SafeVerifiedCheckFact,
 } from './types';
 
 function pluralRu(n: number, one: string, few: string, many: string): string {
@@ -211,6 +212,36 @@ function formatClusterList(c: SafeCaseFact, locale: Locale): string {
         : `группа №${cl.id} (${pluralTimes(cl.count, 'ru')})`
     )
     .join(', ');
+}
+
+function verifiedCheckCaveatSuffix(
+  vc: SafeVerifiedCheckFact,
+  locale: Locale
+): string {
+  if (!vc.branchKnown) {
+    return locale === 'en'
+      ? ' — branch unknown, relevance unconfirmed'
+      : ' — ветка неизвестна, актуальность не подтверждена';
+  }
+  if (vc.successOnDifferentBranch || vc.freshness === 'different_branch') {
+    return locale === 'en'
+      ? ' — different branch, relevance unconfirmed'
+      : ' — другая ветка, актуальность не подтверждена';
+  }
+  if (vc.freshness === 'different_commit') {
+    return locale === 'en'
+      ? ' — older commit, relevance unconfirmed'
+      : ' — другой коммит, актуальность не подтверждена';
+  }
+  if (
+    hasUnknownRecoveryBranch(vc) ||
+    vc.freshness === 'version_unknown'
+  ) {
+    return locale === 'en'
+      ? ' — relevance unconfirmed'
+      : ' — актуальность не подтверждена';
+  }
+  return '';
 }
 
 function branchConfirmationSuffix(
@@ -588,10 +619,11 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
     }
     if (bundle.verifiedChecks.length > 0 && c.lastStatus !== 'ok') {
       const vc = bundle.verifiedChecks[0]!;
+      const caveat = verifiedCheckCaveatSuffix(vc, locale);
       sentences.push(
         locale === 'en'
-          ? `Latest passing project check — ${vc.safeLabel} (${vc.agent}).`
-          : `Последняя успешная проверка проекта — ${vc.safeLabel} (${vc.agent}).`
+          ? `Last successful project check — ${vc.safeLabel} (${vc.agent}${caveat}).`
+          : `Последняя успешная проверка проекта — ${vc.safeLabel} (${vc.agent}${caveat}).`
       );
     }
     sentences.push(
@@ -641,11 +673,11 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
     );
   } else if (bundle.verifiedChecks.length > 0) {
     const checksText = bundle.verifiedChecks
-      .map((vc) => `${vc.safeLabel} (${vc.agent})`)
+      .map((vc) => `${vc.safeLabel} (${vc.agent}${verifiedCheckCaveatSuffix(vc, locale)})`)
       .join(', ');
     paragraphs.push(
       locale === 'en'
-        ? `Latest passing checks: ${checksText}.`
+        ? `Last successful checks: ${checksText}.`
         : `Последние успешные проверки: ${checksText}.`
     );
   }
@@ -770,10 +802,11 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
   }
 
   for (const vc of bundle.verifiedChecks) {
+    const caveat = verifiedCheckCaveatSuffix(vc, locale);
     factLines.push(
       locale === 'en'
-        ? `- Latest passing check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
-        : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+        ? `- Last successful check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}${caveat}).`
+        : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}${caveat}).`
     );
   }
   for (const chk of bundle.checks) {
@@ -1023,10 +1056,11 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
   if (bundle.verifiedChecks.length > 0 || passedCases.length > 0 || passingCheckRows.length > 0) {
     const lines: string[] = [];
     for (const vc of bundle.verifiedChecks) {
+      const caveat = verifiedCheckCaveatSuffix(vc, locale);
       lines.push(
         locale === 'en'
-          ? `- Latest passing check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
-          : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}).`
+          ? `- Last successful check for project ${vc.projectId}: ${vc.safeLabel} (${vc.agent}${caveat}).`
+          : `- Последняя успешная проверка проекта ${vc.projectId}: ${vc.safeLabel} (${vc.agent}${caveat}).`
       );
     }
     for (const c of passedCases) {

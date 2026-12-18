@@ -14,6 +14,7 @@ import {
   getCaseSafeTitle,
   getFreshnessTone,
   getStatusTone,
+  getVerifiedCheckDisplayState,
   isUnconfirmedRecoveryBranch,
 } from '../utils';
 import { CaseHandoffPanel } from './CaseHandoffPanel';
@@ -170,6 +171,20 @@ export function CaseDetail({
     : '';
 
   const verifiedCheck = group.projectLastVerifiedCheck;
+  const verifiedState = verifiedCheck
+    ? getVerifiedCheckDisplayState(verifiedCheck)
+    : null;
+  const verifiedQualification = verifiedState
+    ? verifiedState.kind === 'branch_unknown'
+      ? dict.caseDetail.verifiedCheckBranchUnknown
+      : verifiedState.kind === 'different_branch'
+        ? dict.caseDetail.verifiedCheckDifferentBranch
+        : verifiedState.kind === 'different_commit'
+          ? dict.caseDetail.verifiedCheckDifferentCommit
+          : verifiedState.kind === 'unconfirmed'
+            ? dict.caseDetail.verifiedCheckRelevanceUnconfirmed
+            : null
+    : null;
   const status = group.last.status;
   const isCrossBranch = group.classification === 'cross_branch_unconfirmed';
   const hasUnknownBranch = isUnconfirmedRecoveryBranch(group);
@@ -446,20 +461,34 @@ export function CaseDetail({
         dict={dict}
       />
 
-      {verifiedCheck && (
-        <details className="verified-check">
+      {verifiedCheck && verifiedState && (
+        <details
+          className={`verified-check${verifiedState.tone === 'warning' ? ' is-unconfirmed' : ''}`}
+        >
           <summary>
-            <StatusIcon status="ok" size={17} />
+            {verifiedState.tone === 'warning' ? (
+              <WarningIcon size={17} />
+            ) : (
+              <StatusIcon status="ok" size={17} />
+            )}
             <span>{dict.caseDetail.verifiedCheckTitle}</span>
             <code>
               {isDemo
                 ? verifiedCheck.cmd
                 : `${dict.units.commandPrefix} ${verifiedCheck.groupNumber}`}
             </code>
+            {verifiedQualification && (
+              <span className="signal-chip is-warning">
+                {verifiedQualification}
+              </span>
+            )}
             <time>{formatTimeShort(verifiedCheck.startedAt, locale)}</time>
             <Mark name="next" size={16} />
           </summary>
           <div className="run-info">
+            {verifiedState.tone === 'warning' && (
+              <p>{dict.caseDetail.verifiedCheckUnconfirmedNote}</p>
+            )}
             <p>
               <AgentGlyph agent={verifiedCheck.agent} /> {verifiedCheck.agent} ·{' '}
               {dict.caseDetail.filePrefix} {verifiedCheck.fileSlot} ·{' '}

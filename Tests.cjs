@@ -348,4 +348,76 @@ assert.ok(!silentBriefRu.includes('feat/auth'));
 assert.ok(!silentBriefRu.includes('на другой ветке'));
 assert.ok(silentBriefRu.includes('ветку успешного запуска установить нельзя'));
 
-console.log('34 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 regressions)');
+// --- LoopNotch 0.4.1 regression checks ---
+// 19. Verified check metadata preserves unknown branch & handoff qualifies last successful check
+const silentWithFailReport = engine.analyze([
+  ...engine.parseLogContent(silentSwitchLog, 1, 'silent-switch.jsonl').events,
+  {
+    agent: 'Codex',
+    sessionId: 'Codex/s-silent-switch',
+    callId: 'c4',
+    cwd: '/demo/sample',
+    cmd: 'npm run lint',
+    startedAt: Date.parse('2026-12-15T10:00:30Z'),
+    completedAt: Date.parse('2026-12-15T10:00:31Z'),
+    t: Date.parse('2026-12-15T10:00:30Z'),
+    status: 'error',
+    statusReason: 'exit_nonzero',
+    ok: false,
+    output: 'lint error',
+    outputTruncated: false,
+    model: null,
+    fileSlot: 1,
+    fileName: 'silent-switch.jsonl',
+    callRef: 'Line 8',
+    resultRef: 'Line 8',
+  },
+]);
+const lintCase = silentWithFailReport.groups.find((gr) => gr.cmd === 'npm run lint');
+assert.equal(lintCase.projectLastVerifiedCheck.gitBranch, null);
+assert.equal(lintCase.projectLastVerifiedCheck.freshness, 'version_unknown');
+const lintBriefEn = engine.buildCaseHandoff(lintCase, 'brief', { locale: 'en' }).text;
+assert.ok(lintBriefEn.includes('branch unknown, relevance unconfirmed'));
+
+// 20. OpenCode V2 export parsing (assistant content[] tool calls + top-level shell message)
+const opV2 = JSON.stringify({
+  info: { id: 'oc-v2', location: { directory: '/demo/v2' } },
+  messages: [
+    {
+      id: 'm1',
+      type: 'assistant',
+      time: { created: 1767036010000 },
+      content: [
+        {
+          type: 'tool',
+          id: 't1',
+          name: 'shell',
+          state: {
+            status: 'completed',
+            input: { command: 'pytest -q' },
+            content: [{ type: 'text', text: '1 failed' }, { type: 'text', text: 'Exit code: 1' }],
+            metadata: { exit: 1 },
+          },
+          time: { created: 1767036010000, completed: 1767036011000 },
+        },
+      ],
+    },
+    {
+      id: 'm2',
+      type: 'shell',
+      shellID: 'sh_2',
+      command: 'pytest -q',
+      status: 'exited',
+      exit: 0,
+      output: { output: '1 passed' },
+      time: { created: 1767036020000, completed: 1767036021000 },
+    },
+  ],
+});
+const opV2Res = engine.parseLogContent(opV2, 1, 'opencode-v2.json');
+assert.equal(opV2Res.events.length, 2);
+assert.equal(opV2Res.events[0].status, 'error');
+assert.equal(opV2Res.events[1].status, 'ok');
+assert.equal(opV2Res.events[1].cwd, '/demo/v2');
+
+console.log('36 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 regressions)');

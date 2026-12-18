@@ -4,9 +4,9 @@
 
 Compare shell commands across AI coding sessions, spot repeated failures and see which branch passed. Prepare a handoff for your next agent or add a ccusage report to decide which session to review first.
 
-[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.0/LoopNotch.html) · [Release v0.4.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.0) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
+[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.1/LoopNotch.html) · [Release v0.4.1](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.1) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
 
-**New in 0.4.0.** [Try the ccusage example](https://loopnotch.github.io/ccusage/). Compare two open checks with fictional data, without installing a CLI or sharing logs.
+**New in 0.4.1.** Silent Git branch switches (`git switch -q main`, `git checkout -q ...`, `--detach`) clear stale branch/commit metadata until fresh Git state is recorded so a passing test on another branch never silently closes a failing check, `Last successful check` clearly marks `Branch unknown — relevance unconfirmed`, and OpenCode V2 session exports (`opencode session export`) are now parsed alongside V1. [Try the branch-switch walkthrough](https://loopnotch.github.io/branch-switch/) or [the ccusage example](https://loopnotch.github.io/ccusage/).
 
 Open `LoopNotch.html` in a desktop browser via `file://`. Both built-in demos work offline without an account, API key, or installation.
 
@@ -30,7 +30,7 @@ Select **Import logs** (or open the compact **Where to find logs?** helper for d
 | --- | --- | --- | --- |
 | Codex | Session JSONL (`rollout-*.jsonl`) | Yes | Yes (exact explicit UUID / rollout path) |
 | Claude Code | Project JSONL | Yes | Yes (exact explicit `sessionId`) |
-| OpenCode | Session JSON export | Yes | No (regular analysis unaffected) |
+| OpenCode | Session JSON export (v1 / v2) | Yes | No (regular analysis unaffected) |
 | Antigravity · experimental | One transcript JSONL per session | Yes | No (regular analysis unaffected) |
 
 [Find your logs & `ccusage` format details](docs/formats.md) · [Try four synthetic logs](examples/)
@@ -94,7 +94,7 @@ Only after showing a useful result, LoopNotch offers a collapsible, non-blocking
 
 ## What is verified vs. what remains to verify
 
-- **Verified on synthetic / fictional datasets (0.4.0):** `ccusage 20.1.3` unified `session[]` parsing, Claude Code & Codex exact-ID linking, `--no-cost`, `--mode calculate`, `--mode display` (`$0` with tokens caveat), `missingPricing` / `unpricedModels` partial coverage, shared multi-command sessions, partial time-filtered reports, duplicate copies vs. conflicting log files, untrusted JSON HTML escaping, OpenCode & Antigravity regression safety, handoff & Pro-text isolation, strict offline SHA-256 CSP, and zero network requests under `file://`.
+- **Verified on synthetic / fictional datasets (0.4.1):** Silent Git branch switch & detached HEAD reset (`git switch -q`, `git checkout -q`) with non-command/file-checkout/cross-repo/multi-project isolation, `Last successful check` (`Branch unknown — relevance unconfirmed`) UI & handoff qualification, OpenCode V1 & V2 (`opencode session export`) parsing, plus all 0.4.0 checks (`ccusage 20.1.3` unified `session[]` parsing, Claude Code & Codex exact-ID linking, `--no-cost`, `--mode calculate`, `--mode display` `$0` caveat, `missingPricing` / `unpricedModels` partial coverage, shared multi-command sessions, strict offline SHA-256 CSP, and zero network requests under `file://`).
 - **Not yet verified on real user logs:** Real-world session ID match rate across diverse local Claude Code and Codex setups (renamed transcripts, custom `$CODEX_HOME`, archived sessions), compatibility with `ccusage` versions newer than `20.1.3`, whether spend changes real-world triage decisions, and repeat usage / Pro willingness to pay.
 
 ## Privacy
@@ -118,11 +118,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.4.0-bundle.zip` against `dist\SHA256SUMS.txt`.)*
+*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.4.1-bundle.zip` against `dist\SHA256SUMS.txt`.)*
 
 Then verify the standalone artifact offline:
 
-1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.4.0-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
+1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.4.1-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
 2. Confirm zero network requests in DevTools.
 3. Inspect the **Atlas** demo, switch to **Priority tutorial (fictional)**, toggle **Open-check sessions first**, remove the `ccusage` report to verify log-only recovery, and click **Clear** to verify full in-RAM reset.
 
@@ -130,4 +130,4 @@ Then verify the standalone artifact offline:
 
 ## License
 
-LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.4.0](https://github.com/LoopNotch/loopnotch/tree/v0.4.0). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
+LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.4.1](https://github.com/LoopNotch/loopnotch/tree/v0.4.1). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).

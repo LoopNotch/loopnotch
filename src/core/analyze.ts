@@ -750,6 +750,13 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         projectLatestCommit: latestGitCommit,
       });
       g.freshness = freshness;
+      const lastVerified = lastVerifiedByScope.get(scope);
+      if (lastVerified && lastVerified.groupKey === g.key) {
+        lastVerified.freshness = freshness;
+        lastVerified.successOnDifferentBranch = g.successOnDifferentBranch;
+        lastVerified.recoveryBranchComparison = g.recoveryBranchComparison;
+        lastVerified.recoveryBranchMissingSide = g.recoveryBranchMissingSide;
+      }
       checks.push({
         groupKey: g.key,
         groupNumber: g.number,

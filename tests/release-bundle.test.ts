@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it } from 'vitest';
+import { APP_VERSION } from '../src/version';
 
 type FsBuiltin = {
   existsSync(path: URL): boolean;
@@ -195,6 +196,7 @@ describe('LoopNotch.html standalone release bundle', () => {
     expect(typeof pkg.version).toBe('string');
     const version = String(pkg.version ?? '');
     expect(version.length).toBeGreaterThan(0);
+    expect(APP_VERSION).toBe(version);
 
     const bundleName = `LoopNotch-${version}-bundle.zip`;
     const bundleZipUrl = new URL(`../dist/${bundleName}`, import.meta.url);

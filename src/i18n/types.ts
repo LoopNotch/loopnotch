@@ -170,6 +170,11 @@ export interface Dictionary {
     parallelOverlap: string;
     clusterLabel: string;
     verifiedCheckTitle: string;
+    verifiedCheckBranchUnknown: string;
+    verifiedCheckDifferentBranch: string;
+    verifiedCheckDifferentCommit: string;
+    verifiedCheckRelevanceUnconfirmed: string;
+    verifiedCheckUnconfirmedNote: string;
     commandPrefix: string;
     startedPrefix: string;
     completedPrefix: string;

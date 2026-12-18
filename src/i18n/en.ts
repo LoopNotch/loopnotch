@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { Dictionary } from './types';
 import type { StatusReason } from '../core/types';
+import { APP_VERSION } from '../version';
 
 export const STATUS_REASONS_EN: Record<StatusReason, string> = {
   exit_zero: 'exit code 0',
@@ -223,7 +224,13 @@ export const en: Dictionary = {
     outputTruncated: 'output truncated',
     parallelOverlap: 'overlapping run times',
     clusterLabel: 'Error group #',
-    verifiedCheckTitle: 'Latest verified project check',
+    verifiedCheckTitle: 'Last successful check',
+    verifiedCheckBranchUnknown: 'Branch unknown — relevance unconfirmed',
+    verifiedCheckDifferentBranch: 'Different branch — relevance unconfirmed',
+    verifiedCheckDifferentCommit: 'Older commit — relevance unconfirmed',
+    verifiedCheckRelevanceUnconfirmed: 'Relevance unconfirmed',
+    verifiedCheckUnconfirmedNote:
+      'The command exited 0, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
     commandPrefix: 'Command',
     startedPrefix: 'Started',
     completedPrefix: 'Completed',
@@ -345,10 +352,10 @@ export const en: Dictionary = {
       },
       opencode: {
         name: 'OpenCode',
-        desc: 'exported .json via CLI',
-        macos: 'opencode export <sessionID> > session.json',
-        linux: 'opencode export <sessionID> > session.json',
-        windows: 'opencode export <sessionID> > session.json',
+        desc: 'exported .json via CLI (v1 / v2)',
+        macos: 'opencode session export <sessionID> > session.json',
+        linux: 'opencode session export <sessionID> > session.json',
+        windows: 'opencode session export <sessionID> > session.json',
       },
       antigravity: {
         name: 'Antigravity',
@@ -383,7 +390,7 @@ export const en: Dictionary = {
     formats: {
       codex: 'Codex — JSONL (session_meta, turn_context, response_item, local_shell_call, item_completed CommandExecution).',
       claude: 'Claude Code — JSONL with Bash tool_use / tool_result pairs and gitBranch metadata.',
-      opencode: 'OpenCode — JSON export with info and messages[].parts (bash/shell tools).',
+      opencode: 'OpenCode — JSON export (v1 info/messages[].parts and v2 content[]/shell, bash/shell tools).',
       antigravity: 'Antigravity — transcript.jsonl or transcript_full.jsonl (single and multi-tool run_command turns).',
     },
     ccusageTitle: 'Optional ccusage spend import (tested with ccusage 20.1.3)',
@@ -669,7 +676,7 @@ export const en: Dictionary = {
       'Text copied to clipboard for voluntary emailing — nothing was sent automatically.',
     manualSelectFallback:
       'Clipboard access was restricted. The text is selected — copy it manually (Ctrl+C / Cmd+C). Nothing was sent automatically.',
-    textHeader: 'LoopNotch 0.4.0 — interest in planned local automatic review helper',
+    textHeader: `LoopNotch ${APP_VERSION} — interest in planned local automatic review helper`,
     textWorkflowPrefix: 'Useful actions',
     textWorkflowNone: 'Not specified',
     textWillingnessPrefix: 'Price reference feedback',

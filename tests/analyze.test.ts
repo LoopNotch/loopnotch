@@ -9,6 +9,7 @@ import { isVerificationCommand } from '../src/core/verifyCmd';
 import { buildCaseHandoff, buildReportHandoff, getDefaultSelection } from '../src/handoff/index';
 import {
   getFilterCounts,
+  getVerifiedCheckDisplayState,
   isUnconfirmedRecoveryBranch,
   matchesCaseFilter,
 } from '../src/ui/utils';
@@ -991,5 +992,80 @@ describe('analyze', () => {
     expect(detSilentPytest.recoveredAfterFailure).toBe(false);
     expect(detSilentPytest.recoveryBranchComparison).toBe('unknown');
     expect(detSilentPytest.recoveryBranchMissingSide).toBe('pass');
+  });
+
+  it('ignores non-command git switch mentions, isolates projects, preserves Claude per-record branch recovery, and qualifies lastVerifiedCheck', () => {
+    const t = 1_700_000_000_000;
+
+    // 1. Extraneous git switch mentions in command args/output/comments must NOT clear branch
+    const mentionCases = [
+      { cmd: 'echo "git switch -q main"', output: 'git switch -q main' },
+      { cmd: '# git switch -q main', output: '' },
+      { cmd: 'pytest -k switch_branch', output: 'Running git switch -q main helper test\n1 passed' },
+    ];
+    for (const mc of mentionCases) {
+      const rep = analyze([
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: 'pytest', status: 'error', output: 'fail', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t }),
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: mc.cmd, status: 'ok', output: mc.output, gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 100 }),
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: 'pytest', status: 'ok', output: 'ok', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 200 }),
+      ]);
+      const pg = rep.groups.find((g) => g.cmd === 'pytest')!;
+      expect(pg.last.gitBranch, mc.cmd).toBe('feat/auth');
+      expect(pg.recoveredAfterFailure, mc.cmd).toBe(true);
+      expect(getVerifiedCheckDisplayState(rep.projects[0]!.lastVerifiedCheck!)).toEqual({
+        kind: 'confirmed',
+        tone: 'success',
+      });
+    }
+
+    // 2. Two independent projects in the same session do not mix Git state
+    const multiProjectReport = analyze([
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'pytest -q', status: 'error', output: 'fail', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/b', cmd: 'npm test', status: 'error', output: 'fail', gitBranch: 'feat/b', gitCommit: 'bbb2222', gitSource: 'session_meta', startedAt: t + 100 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'git switch -q main', status: 'ok', output: '', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t + 200 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'pytest -q', status: 'ok', output: 'ok', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t + 300 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/b', cmd: 'npm test', status: 'ok', output: 'ok', gitBranch: 'feat/b', gitCommit: 'bbb2222', gitSource: 'session_meta', startedAt: t + 400 }),
+    ]);
+    const projA = multiProjectReport.projects.find((p) => p.scope === '/repo/a')!;
+    const projB = multiProjectReport.projects.find((p) => p.scope === '/repo/b')!;
+    const groupA = multiProjectReport.groups.find((g) => g.scope === '/repo/a' && g.cmd === 'pytest -q')!;
+    const groupB = multiProjectReport.groups.find((g) => g.scope === '/repo/b' && g.cmd === 'npm test')!;
+    expect(projA.latestGitBranch).toBeNull();
+    expect(groupA.last.gitBranch).toBeNull();
+    expect(groupA.recoveredAfterFailure).toBe(false);
+    expect(getVerifiedCheckDisplayState(projA.lastVerifiedCheck!)).toEqual({
+      kind: 'branch_unknown',
+      tone: 'warning',
+    });
+    expect(projB.latestGitBranch).toBe('feat/b');
+    expect(groupB.last.gitBranch).toBe('feat/b');
+    expect(groupB.recoveredAfterFailure).toBe(true);
+    expect(getVerifiedCheckDisplayState(projB.lastVerifiedCheck!)).toEqual({
+      kind: 'confirmed',
+      tone: 'success',
+    });
+
+    // 3. Claude Code per-record gitBranch after a silent switch updates later runs without mutating historical pass,
+    // and a subsequent confirmed pass on the original branch closes the check.
+    const claudeLines = [
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:00Z', gitBranch: 'feat/auth-refresh', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:01Z', gitBranch: 'feat/auth-refresh', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', is_error: true, content: 'FAILED' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u2', name: 'Bash', input: { command: 'git switch -q main' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:03Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u2', is_error: false, content: '' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:04Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u3', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:05Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u3', is_error: false, content: '1 passed' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:06Z', gitBranch: 'feat/auth-refresh', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u4', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:07Z', gitBranch: 'feat/auth-refresh', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u4', is_error: false, content: '1 passed' }] } }),
+    ].join('\n');
+    const claudeReport = analyze(parseLogContent(claudeLines, 1, 'claude-silent.jsonl').events);
+    const claudePytest = claudeReport.groups.find((g) => g.cmd === 'pytest -q')!;
+    expect(claudePytest.runs[0]!.gitBranch).toBe('feat/auth-refresh');
+    expect(claudePytest.runs[1]!.gitBranch).toBeNull();
+    expect(claudePytest.runs[2]!.gitBranch).toBe('feat/auth-refresh');
+    expect(claudePytest.recoveredAfterFailure).toBe(true);
+    expect(getVerifiedCheckDisplayState(claudeReport.projects[0]!.lastVerifiedCheck!)).toEqual({
+      kind: 'confirmed',
+      tone: 'success',
+    });
   });
 });

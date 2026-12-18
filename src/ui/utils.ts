@@ -12,6 +12,7 @@ import type {
   CommandGroup,
   RunEvent,
   RunStatus,
+  VerifiedCheckRef,
 } from '../core/types';
 import type { HandoffCaseBadge } from '../handoff/types';
 import type { Dictionary, Locale } from '../i18n/index';
@@ -44,6 +45,51 @@ export function isUnconfirmedRecoveryBranch(
     (group.recoveryBranchMissingSide === 'pass' ||
       group.recoveryBranchMissingSide === 'error')
   );
+}
+
+export type VerifiedCheckDisplayKind =
+  | 'confirmed'
+  | 'branch_unknown'
+  | 'different_branch'
+  | 'different_commit'
+  | 'unconfirmed';
+
+export interface VerifiedCheckDisplayState {
+  kind: VerifiedCheckDisplayKind;
+  tone: 'success' | 'warning';
+}
+
+/**
+ * Classifies how the project's last successful check should be displayed so
+ * an unknown-branch or cross-branch pass is never shown as a confirmed fix.
+ */
+export function getVerifiedCheckDisplayState(
+  check: VerifiedCheckRef
+): VerifiedCheckDisplayState {
+  const hasBranch =
+    typeof check.gitBranch === 'string' && check.gitBranch.trim() !== '';
+  if (!hasBranch) {
+    return { kind: 'branch_unknown', tone: 'warning' };
+  }
+  if (
+    check.successOnDifferentBranch ||
+    check.freshness === 'different_branch'
+  ) {
+    return { kind: 'different_branch', tone: 'warning' };
+  }
+  if (check.freshness === 'different_commit') {
+    return { kind: 'different_commit', tone: 'warning' };
+  }
+  if (
+    isUnconfirmedRecoveryBranch({
+      recoveryBranchComparison: check.recoveryBranchComparison ?? null,
+      recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
+    }) ||
+    check.freshness === 'version_unknown'
+  ) {
+    return { kind: 'unconfirmed', tone: 'warning' };
+  }
+  return { kind: 'confirmed', tone: 'success' };
 }
 
 export function matchesCaseFilter(
