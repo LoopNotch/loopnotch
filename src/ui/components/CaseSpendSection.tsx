@@ -8,6 +8,7 @@ import type { Dictionary, Locale } from '../../i18n/index';
 import {
   formatCcusageRowUsd,
   formatCcusageUsdSummary,
+  isUnconfirmedRecoveryBranch,
 } from '../utils';
 import { WarningIcon } from './Icons';
 import { AgentGlyph } from './Marks';
@@ -44,9 +45,13 @@ export function CaseSpendSection({
     resultParts.push(`${dict.statuses.canceled}: ${group.canceledCount}`);
   }
 
+  const hasUnknownRecoveryBranch = isUnconfirmedRecoveryBranch(group);
   const gitParts: string[] = [];
   if (group.branches.length > 0) {
     gitParts.push(group.branches.join(', '));
+  }
+  if (!group.last.gitBranch && (group.branches.length > 0 || hasUnknownRecoveryBranch)) {
+    gitParts.push(dict.caseDetail.branchUnknown);
   }
   if (group.commits.length > 0) {
     gitParts.push(group.commits.map((c) => c.slice(0, 10)).join(', '));
@@ -59,9 +64,7 @@ export function CaseSpendSection({
   if (
     group.classification === 'cross_branch_unconfirmed' ||
     group.successOnDifferentBranch ||
-    (group.recoveryBranchComparison === 'unknown' &&
-      (group.recoveryBranchMissingSide === 'pass' ||
-        group.recoveryBranchMissingSide === 'error'))
+    hasUnknownRecoveryBranch
   ) {
     limitReasons.push(dict.ccusage.caseLimitBranchAmbiguity);
   }

@@ -12,6 +12,7 @@ import type {
   CommandGroup,
   RunEvent,
   RunStatus,
+  VerifiedCheckRef,
 } from '../core/types';
 import type { HandoffCaseBadge } from '../handoff/types';
 import type { Dictionary, Locale } from '../i18n/index';
@@ -33,6 +34,64 @@ export const CASE_FILTER_ORDER: readonly CaseFilterId[] = [
   'allCommands',
 ] as const;
 
+export function isUnconfirmedRecoveryBranch(
+  group: Pick<
+    CommandGroup,
+    'recoveryBranchComparison' | 'recoveryBranchMissingSide'
+  >
+): boolean {
+  return (
+    group.recoveryBranchComparison === 'unknown' &&
+    (group.recoveryBranchMissingSide === 'pass' ||
+      group.recoveryBranchMissingSide === 'error')
+  );
+}
+
+export type VerifiedCheckDisplayKind =
+  | 'confirmed'
+  | 'branch_unknown'
+  | 'different_branch'
+  | 'different_commit'
+  | 'unconfirmed';
+
+export interface VerifiedCheckDisplayState {
+  kind: VerifiedCheckDisplayKind;
+  tone: 'success' | 'warning';
+}
+
+/**
+ * Classifies how the project's last successful check should be displayed so
+ * an unknown-branch or cross-branch pass is never shown as a confirmed fix.
+ */
+export function getVerifiedCheckDisplayState(
+  check: VerifiedCheckRef
+): VerifiedCheckDisplayState {
+  const hasBranch =
+    typeof check.gitBranch === 'string' && check.gitBranch.trim() !== '';
+  if (!hasBranch) {
+    return { kind: 'branch_unknown', tone: 'warning' };
+  }
+  if (
+    check.successOnDifferentBranch ||
+    check.freshness === 'different_branch'
+  ) {
+    return { kind: 'different_branch', tone: 'warning' };
+  }
+  if (check.freshness === 'different_commit') {
+    return { kind: 'different_commit', tone: 'warning' };
+  }
+  if (
+    isUnconfirmedRecoveryBranch({
+      recoveryBranchComparison: check.recoveryBranchComparison ?? null,
+      recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
+    }) ||
+    check.freshness === 'version_unknown'
+  ) {
+    return { kind: 'unconfirmed', tone: 'warning' };
+  }
+  return { kind: 'confirmed', tone: 'success' };
+}
+
 export function matchesCaseFilter(
   group: CommandGroup,
   filter: CaseFilterId
@@ -51,12 +110,14 @@ export function matchesCaseFilter(
     case 'unresolved':
       return (
         group.last.ok !== true ||
-        group.classification === 'cross_branch_unconfirmed'
+        group.classification === 'cross_branch_unconfirmed' ||
+        isUnconfirmedRecoveryBranch(group)
       );
     case 'passedLatest':
       return (
         group.last.ok === true &&
-        group.classification !== 'cross_branch_unconfirmed'
+        group.classification !== 'cross_branch_unconfirmed' &&
+        !isUnconfirmedRecoveryBranch(group)
       );
   }
 }
@@ -75,7 +136,8 @@ export function getFilterCounts(
       if (g.cross) crossSession++;
       if (
         g.last.ok !== true ||
-        g.classification === 'cross_branch_unconfirmed'
+        g.classification === 'cross_branch_unconfirmed' ||
+        isUnconfirmedRecoveryBranch(g)
       ) {
         unresolved++;
       } else {
@@ -284,8 +346,8 @@ export function buildWhyInReport(
   ) {
     parts.push(
       locale === 'en'
-        ? 'The latest run passed, but its Git branch is missing in the logs — neither branch match nor difference with the failing run can be confirmed.'
-        : 'Последний запуск прошёл успешно, но его ветка не указана в журнале — нельзя подтвердить ни совпадение, ни различие с веткой ошибки.'
+        ? 'The latest run passed, but its Git branch is unknown in the logs — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.'
+        : 'Последний запуск прошёл успешно, но ветка неизвестна — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, исходная проверка не закрыта.'
     );
   } else if (
     group.recoveryBranchComparison === 'unknown' &&
@@ -293,8 +355,8 @@ export function buildWhyInReport(
   ) {
     parts.push(
       locale === 'en'
-        ? 'The latest run passed, but the Git branch of the earlier failing run is missing in the logs — neither branch match nor difference can be confirmed.'
-        : 'Последний запуск прошёл успешно, но ветка более ранней ошибки не указана в журнале — нельзя подтвердить ни совпадение, ни различие веток.'
+        ? 'The latest run passed, but the Git branch of the earlier failing run is unknown in the logs — neither branch match nor difference can be confirmed, so the original check stays open.'
+        : 'Последний запуск прошёл успешно, но ветка более ранней ошибки неизвестна — нельзя подтвердить ни совпадение, ни различие веток, исходная проверка не закрыта.'
     );
   }
   if (group.hasParallelRuns) {

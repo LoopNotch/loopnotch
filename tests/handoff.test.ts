@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it, vi } from 'vitest';
+import { parseLogContent } from '../src/adapters';
 import { matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { detectInitialLocale, getDictionary } from '../src/i18n/index';
+import { APP_VERSION } from '../src/version';
 import {
   buildProInterestText,
   PRO_FEEDBACK_EMAIL,
@@ -889,7 +891,7 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         selectedWorkflows: [] as ProWorkflowKey[],
         willingness: 'unspecified' as ProWillingnessKey,
       });
-      expect(defaultText).toContain('LoopNotch 0.4.0');
+      expect(defaultText).toContain(`LoopNotch ${APP_VERSION}`);
       expect(defaultText).toContain(dict.proInterest.textWorkflowNone);
       expect(defaultText).toContain(dict.proInterest.willingnessOptions.unspecified);
       expect(defaultText).not.toContain(dict.proInterest.willingnessOptions.consider);
@@ -897,13 +899,13 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         expect(defaultText).not.toContain(forbidden);
       }
 
-      // (b) Explicit user selections: includes only chosen options + LoopNotch 0.4.0, never logs/spend/metadata
+      // (b) Explicit user selections: includes only chosen options + current version, never logs/spend/metadata
       const chosenText = buildProInterestText({
         dict,
         selectedWorkflows: ['detectNew', 'handoffDiff'],
         willingness: 'consider',
       });
-      expect(chosenText).toContain('LoopNotch 0.4.0');
+      expect(chosenText).toContain(`LoopNotch ${APP_VERSION}`);
       expect(chosenText).toContain(dict.proInterest.workflowOptions.detectNew);
       expect(chosenText).toContain(dict.proInterest.workflowOptions.handoffDiff);
       expect(chosenText).toContain(dict.proInterest.willingnessOptions.consider);
@@ -911,5 +913,105 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
         expect(chosenText).not.toContain(forbidden);
       }
     }
+  });
+
+  it('FAIL -> silent git switch -> PASS keeps check selected in handoff and reports unknown branch without leaks', () => {
+    const codexLog = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'codex-handoff-silent',
+          cwd: '/private/repo',
+          git: { branch: 'feat/secret-auth', commit_hash: '1111111aaaa' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:00Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"pytest"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:02Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nOutput:\nfailed' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:10Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: '{"cmd":"git switch -q main"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:11Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\n' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:20Z',
+        type: 'response_item',
+        payload: { type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: '{"cmd":"pytest"}' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:22Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 0\nOutput:\nok' },
+      }),
+    ].join('\n');
+
+    const report = analyze(parseLogContent(codexLog, 1, 'silent.jsonl').events);
+    const pytestGroup = report.groups.find((g) => g.cmd === 'pytest')!;
+    const sel = getDefaultSelection(report);
+    expect(sel.selectedGroupKeys).toEqual([pytestGroup.key]);
+
+    for (const locale of ['ru', 'en'] as const) {
+      const dict = getDictionary(locale);
+      expect(dict.caseDetail.branchUnknown).toBe(locale === 'ru' ? 'ветка неизвестна' : 'branch unknown');
+      expect(dict.caseDetail.unknownBranchUnconfirmedVerdict).toBeTruthy();
+
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const caseOut = buildCaseHandoff(pytestGroup, preset, { locale }).text;
+        const repOut = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseOut, repOut]) {
+          expect(text).not.toContain('feat/secret-auth');
+          expect(text).not.toContain('1111111aaaa');
+          expect(text).not.toContain('/private/repo');
+          expect(text).not.toContain('на другой ветке');
+          expect(text).not.toContain('different branch');
+          if (locale === 'ru') {
+            expect(text).toContain('ветку успешного запуска установить нельзя');
+          } else {
+            expect(text).toMatch(/branch of the passing run could not be determined|passing run branch unknown/i);
+          }
+        }
+      }
+    }
+
+    // When a failing command exists in the same project, the project's lastVerifiedCheck
+    // (pointing to the unknown-branch pytest pass) must also be explicitly qualified as unconfirmed.
+    const twoCmdReport = analyze([
+      ...parseLogContent(codexLog, 1, 'silent.jsonl').events,
+      makeEvent({
+        sessionId: 'Codex/codex-handoff-silent',
+        cwd: '/private/repo',
+        cmd: 'npm run lint',
+        status: 'error',
+        output: 'lint error',
+        startedAt: Date.parse('2026-12-15T10:00:30Z'),
+      }),
+    ]);
+    const lintGroup = twoCmdReport.groups.find((g) => g.cmd === 'npm run lint')!;
+    expect(lintGroup.projectLastVerifiedCheck?.gitBranch).toBeNull();
+
+    const enBrief = buildCaseHandoff(lintGroup, 'brief', { locale: 'en' }).text;
+    const ruBrief = buildCaseHandoff(lintGroup, 'brief', { locale: 'ru' }).text;
+    const enChecklist = buildCaseHandoff(lintGroup, 'checklist', { locale: 'en' }).text;
+    const ruChecklist = buildCaseHandoff(lintGroup, 'checklist', { locale: 'ru' }).text;
+
+    expect(enBrief).toContain('Last successful project check');
+    expect(enBrief).toContain('branch unknown, relevance unconfirmed');
+    expect(enBrief).not.toContain('Latest verified project check');
+    expect(ruBrief).toContain('ветка неизвестна, актуальность не подтверждена');
+    expect(enChecklist).toContain('Last successful check for project 1');
+    expect(enChecklist).toContain('branch unknown, relevance unconfirmed');
+    expect(ruChecklist).toContain('ветка неизвестна, актуальность не подтверждена');
   });
 });

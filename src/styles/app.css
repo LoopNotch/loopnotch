@@ -1435,6 +1435,12 @@ details[open] > summary > svg:last-child {
 .verified-check > summary > svg:first-child {
   color: var(--success-fg);
 }
+.verified-check.is-unconfirmed > summary > svg:first-child {
+  color: var(--warning-fg);
+}
+.verified-check.is-unconfirmed > summary > span:first-of-type {
+  color: var(--ink-primary);
+}
 .verified-check code {
   padding: 2px 7px;
   color: var(--ink-primary);

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it } from 'vitest';
 import { parseBatch, parseLogContent } from '../src/adapters';
+import { isOpenVerificationGroup } from '../src/ccusage/index';
+import { analyze } from '../src/core/analyze';
 import {
   fnv1aHash,
   normalizeErrorOutput,
@@ -1297,6 +1299,269 @@ describe('0.3 adapter upgrades', () => {
       rawSessionId: null,
       sessionIdSource: 'file_hash',
       fileHash: agFallbackRes.fileHash,
+    });
+  });
+
+  it('distinguishes explicit vs carried-over Claude gitBranch and resets branch on silent switch', () => {
+    const claudeSilentSwitch = [
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        gitBranch: 'feat/auth',
+        timestamp: '2026-12-15T10:00:00Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'pytest' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:02Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b1', is_error: true, content: 'AssertionError' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        timestamp: '2026-12-15T10:00:10Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b2', name: 'Bash', input: { command: 'git switch -q other' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:11Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b2', is_error: false, content: '' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        timestamp: '2026-12-15T10:00:20Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: 'pytest' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:22Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b3', is_error: false, content: '1 passed' }],
+        },
+      }),
+    ].join('\n');
+
+    const parsed = parseLogContent(claudeSilentSwitch, 1, 'claude-silent.jsonl');
+    expect(parsed.events).toHaveLength(3);
+    expect(parsed.events[0]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'record' });
+    expect(parsed.events[1]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'session_meta' });
+    expect(parsed.events[2]).toMatchObject({ gitBranch: 'feat/auth', gitSource: 'session_meta' });
+
+    const report = analyze(parsed.events);
+    const pytestGroup = report.groups.find((g) => g.cmd === 'pytest')!;
+    const switchGroup = report.groups.find((g) => g.cmd === 'git switch -q other')!;
+    expect(switchGroup.runs[0]!.gitBranch).toBeNull();
+    expect(switchGroup.runs[0]!.gitCommit).toBeNull();
+    expect(pytestGroup.runs[0]!.gitBranch).toBe('feat/auth');
+    expect(pytestGroup.runs[1]!.gitBranch).toBeNull();
+    expect(pytestGroup.runs[1]!.gitCommit).toBeNull();
+    expect(report.projects[0]!.latestGitBranch).toBeNull();
+    expect(report.projects[0]!.latestGitCommit).toBeNull();
+    expect(pytestGroup.recoveredAfterFailure).toBe(false);
+    expect(pytestGroup.recoveryBranchComparison).toBe('unknown');
+    expect(pytestGroup.recoveryBranchMissingSide).toBe('pass');
+    expect(isOpenVerificationGroup(pytestGroup)).toBe(true);
+
+    // Later record with explicit gitBranch restores branch cleanly
+    const withFreshRecord = [
+      claudeSilentSwitch,
+      JSON.stringify({
+        type: 'assistant',
+        sessionId: 'cl-silent-1',
+        cwd: '/repo/app',
+        gitBranch: 'other',
+        timestamp: '2026-12-15T10:00:30Z',
+        message: {
+          content: [{ type: 'tool_use', id: 'b4', name: 'Bash', input: { command: 'npm test' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'cl-silent-1',
+        timestamp: '2026-12-15T10:00:32Z',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'b4', is_error: false, content: 'ok' }],
+        },
+      }),
+    ].join('\n');
+
+    const restored = analyze(parseLogContent(withFreshRecord, 1, 'claude-restored.jsonl').events);
+    expect(restored.projects[0]!.latestGitBranch).toBe('other');
+    expect(restored.groups.find((g) => g.cmd === 'npm test')!.last.gitBranch).toBe('other');
+  });
+});
+
+describe('OpenCode V2 session export adapter', () => {
+  it('extracts assistant content shell/bash tool calls, top-level shell messages, location switches, empty outputs, and canceled/running states', () => {
+    const v2Export = JSON.stringify({
+      info: {
+        id: 'ses_v2_demo',
+        projectID: 'proj_1',
+        location: { directory: '/workspace/app' },
+        time: { created: 1767036000000, updated: 1767036060000 },
+      },
+      messages: [
+        {
+          id: 'msg_1',
+          type: 'assistant',
+          model: { providerID: 'anthropic', id: 'claude-sonnet-4-5' },
+          time: { created: 1767036010000 },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_v2_fail',
+              name: 'shell',
+              state: {
+                status: 'completed',
+                input: { command: 'pytest -q' },
+                content: [
+                  { type: 'text', text: 'AssertionError: token mismatch' },
+                  { type: 'text', text: 'Exit code: 1' },
+                ],
+                metadata: { status: 'completed', exit: 1, truncated: false },
+              },
+              time: { created: 1767036010000, ran: 1767036010100, completed: 1767036011500 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_empty_fail',
+              name: 'bash',
+              state: {
+                status: 'completed',
+                input: { command: 'npm run lint', workdir: '/workspace/app/web' },
+                content: [
+                  { type: 'text', text: '(no output)' },
+                  { type: 'text', text: 'Exit code: 2' },
+                ],
+                metadata: { exitCode: 2, truncated: true },
+              },
+              time: { created: 1767036012000, completed: 1767036013000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_canceled',
+              name: 'shell',
+              state: {
+                status: 'error',
+                input: { command: 'npm test' },
+                error: { type: 'aborted', message: 'Command interrupted by the user (shell ID: sh_1).' },
+              },
+              time: { created: 1767036014000, completed: 1767036015000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_running',
+              name: 'shell',
+              state: {
+                status: 'completed',
+                input: { command: 'npm run dev' },
+                content: [{ type: 'text', text: 'Command moved to the background (shell ID: sh_bg).' }],
+                metadata: { status: 'running', shellID: 'sh_bg', truncated: false },
+              },
+              time: { created: 1767036016000 },
+            },
+            {
+              type: 'tool',
+              id: 'call_v2_streaming',
+              name: 'shell',
+              state: { status: 'streaming', input: '{"command":"partial' },
+              time: { created: 1767036017000 },
+            },
+          ],
+        },
+        {
+          id: 'msg_loc',
+          type: 'location-switched',
+          location: { directory: '/workspace/app-sub' },
+          time: { created: 1767036020000 },
+        },
+        {
+          id: 'msg_shell_user',
+          type: 'shell',
+          shellID: 'sh_user_1',
+          command: 'pytest -q',
+          status: 'exited',
+          exit: 0,
+          output: { output: '1 passed\n', cursor: 9, size: 9, truncated: false },
+          time: { created: 1767036025000, completed: 1767036026000 },
+        },
+      ],
+    });
+
+    const res = parseLogContent(v2Export, 1, 'opencode-v2.json');
+    expect(res.diagnostic.formats).toEqual(['OpenCode']);
+    expect(res.diagnostic.status).toBe('partial');
+    expect(res.diagnostic.skippedCalls).toBe(1);
+    expect(res.diagnostic.truncatedOutputs).toBe(1);
+    expect(res.events).toHaveLength(5);
+
+    expect(res.events[0]).toMatchObject({
+      agent: 'OpenCode',
+      sessionId: 'OpenCode/ses_v2_demo',
+      callId: 'call_v2_fail',
+      cwd: '/workspace/app',
+      cmd: 'pytest -q',
+      model: 'claude-sonnet-4-5',
+      status: 'error',
+      statusReason: 'exit_nonzero',
+      ok: false,
+      output: 'AssertionError: token mismatch',
+      startedAt: 1767036010100,
+      completedAt: 1767036011500,
+    });
+
+    expect(res.events[1]).toMatchObject({
+      callId: 'call_v2_empty_fail',
+      cwd: '/workspace/app/web',
+      cmd: 'npm run lint',
+      status: 'error',
+      statusReason: 'exit_nonzero',
+      output: '',
+      outputTruncated: true,
+    });
+
+    expect(res.events[2]).toMatchObject({
+      callId: 'call_v2_canceled',
+      cmd: 'npm test',
+      status: 'canceled',
+      statusReason: 'canceled',
+      ok: null,
+    });
+
+    expect(res.events[3]).toMatchObject({
+      callId: 'call_v2_running',
+      cmd: 'npm run dev',
+      status: 'unknown',
+      statusReason: 'background_running',
+      completedAt: null,
+      resultRef: null,
+    });
+
+    expect(res.events[4]).toMatchObject({
+      callId: 'sh_user_1',
+      cwd: '/workspace/app-sub',
+      cmd: 'pytest -q',
+      status: 'ok',
+      statusReason: 'exit_zero',
+      ok: true,
+      output: '1 passed',
     });
   });
 });

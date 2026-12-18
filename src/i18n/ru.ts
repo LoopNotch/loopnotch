@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { Dictionary } from './types';
 import type { StatusReason } from '../core/types';
+import { APP_VERSION } from '../version';
 
 export const STATUS_REASONS_RU: Record<StatusReason, string> = {
   exit_zero: 'код завершения 0',
@@ -132,10 +133,11 @@ export const ru: Dictionary = {
       'Ранее проверка падала на другой ветке, и успешной перепроверки на той ветке в журналах нет.',
     passBranchUnknown: 'Ветка успешного запуска неизвестна',
     passBranchUnknownDesc:
-      'Последний запуск прошёл успешно, но его ветка не зафиксирована — совпадение или различие с веткой ошибки не подтверждено.',
+      'Последний запуск прошёл успешно, но ветка неизвестна — совпадение или различие с веткой ошибки не подтверждено, исходная проверка не закрыта.',
     errorBranchUnknown: 'Ветка ошибочного запуска неизвестна',
     errorBranchUnknownDesc:
-      'Последний запуск прошёл успешно, но ветка предыдущей ошибки не зафиксирована — совпадение или различие веток не подтверждено.',
+      'Последний запуск прошёл успешно, но ветка предыдущей ошибки неизвестна — совпадение или различие веток не подтверждено, исходная проверка не закрыта.',
+    branchUnknown: 'ветка неизвестна',
     latestRunPrefix: 'Последний запуск:',
     sameBranchNoCommitAmbiguous: 'Последний запуск: последняя известная ветка, коммит неизвестен',
     checksCountOne: 'проверка',
@@ -222,7 +224,13 @@ export const ru: Dictionary = {
     outputTruncated: 'вывод обрезан',
     parallelOverlap: 'пересечение по времени',
     clusterLabel: 'Группа ошибок №',
-    verifiedCheckTitle: 'Последняя успешная проверка проекта',
+    verifiedCheckTitle: 'Последняя успешная проверка',
+    verifiedCheckBranchUnknown: 'Ветка неизвестна — актуальность не подтверждена',
+    verifiedCheckDifferentBranch: 'Другая ветка — актуальность не подтверждена',
+    verifiedCheckDifferentCommit: 'Другой коммит — актуальность не подтверждена',
+    verifiedCheckRelevanceUnconfirmed: 'Актуальность не подтверждена',
+    verifiedCheckUnconfirmedNote:
+      'Команда завершилась с кодом 0, но по этим журналам нельзя подтвердить ветку или актуальность для исходной проверки.',
     commandPrefix: 'Команда',
     startedPrefix: 'Начало',
     completedPrefix: 'Завершение',
@@ -233,10 +241,12 @@ export const ru: Dictionary = {
       'Последний запуск успешен и совпадает с последней известной версией в журналах, но он прошёл на другой ветке Git. Для ветки, на которой произошла ошибка, исправление не подтверждено — уточните целевую ветку перед повторной проверкой.',
     crossBranchSameBranchNoCommitBanner:
       'Последний запуск успешен и относится к последней известной ветке в журналах (без коммита), но он прошёл на другой ветке Git. Для ветки, на которой произошла ошибка, исправление не подтверждено — уточните целевую ветку перед повторной проверкой.',
+    unknownBranchUnconfirmedVerdict: 'Ветка неизвестна — проверка не закрыта',
+    branchUnknown: 'ветка неизвестна',
     unknownPassBranchBanner:
-      'Последний запуск прошёл успешно, но ветка этого запуска в журнале не зафиксирована. Нельзя подтвердить ни совпадение, ни различие веток с запуском, где произошла ошибка — уточните целевую ветку перед повторной проверкой.',
+      'Последний запуск прошёл успешно, но ветка неизвестна (в журнале нет свежих данных, в том числе после тихой смены ветки). Исходная проверка не закрыта: нельзя подтвердить ни совпадение, ни различие с веткой ошибки — уточните целевую ветку и подтвердите проверку на ней.',
     unknownErrorBranchBanner:
-      'Последний запуск прошёл успешно, но для более раннего запуска с ошибкой не зафиксирована ветка. Нельзя подтвердить ни совпадение, ни различие веток — уточните целевую ветку перед повторной проверкой.',
+      'Последний запуск прошёл успешно, но для более раннего запуска с ошибкой ветка неизвестна. Исходная проверка не закрыта: нельзя подтвердить ни совпадение, ни различие веток — уточните целевую ветку перед повторной проверкой.',
     multiClusterBanner:
       'Обнаружены несколько отдельных групп повторяющихся ошибок — выводы внутри каждой группы совпадают, но различаются между собой.',
     parallelBanner: 'Часть запусков этой команды выполнялась параллельно с пересечением по времени.',
@@ -266,6 +276,7 @@ export const ru: Dictionary = {
     filePrefix: 'Файл',
     parallelRun: 'Параллельный запуск',
     gitMetaPrefix: 'Ветка',
+    branchUnknown: 'ветка неизвестна',
     commitPrefix: 'коммит',
     dirtyTree: 'есть незафиксированные изменения',
     cleanTree: 'рабочее дерево чистое',
@@ -341,10 +352,10 @@ export const ru: Dictionary = {
       },
       opencode: {
         name: 'OpenCode',
-        desc: 'экспорт .json через CLI',
-        macos: 'opencode export <sessionID> > session.json',
-        linux: 'opencode export <sessionID> > session.json',
-        windows: 'opencode export <sessionID> > session.json',
+        desc: 'экспорт .json через CLI (v1 / v2)',
+        macos: 'opencode session export <sessionID> > session.json',
+        linux: 'opencode session export <sessionID> > session.json',
+        windows: 'opencode session export <sessionID> > session.json',
       },
       antigravity: {
         name: 'Antigravity',
@@ -379,7 +390,7 @@ export const ru: Dictionary = {
     formats: {
       codex: 'Codex — JSONL (session_meta, turn_context, response_item, local_shell_call, item_completed CommandExecution).',
       claude: 'Claude Code — JSONL с парами Bash tool_use / tool_result и полем gitBranch.',
-      opencode: 'OpenCode — экспорт JSON с полями info и messages[].parts (инструменты bash/shell).',
+      opencode: 'OpenCode — экспорт JSON (v1 info/messages[].parts и v2 content[]/shell, инструменты bash/shell).',
       antigravity: 'Antigravity — transcript.jsonl или transcript_full.jsonl (одиночные и многошаговые вызовы run_command).',
     },
     ccusageTitle: 'Необязательный импорт ccusage (проверено на ccusage 20.1.3)',
@@ -665,7 +676,7 @@ export const ru: Dictionary = {
       'Текст скопирован в буфер обмена для добровольной отправки по почте — автоматически ничего не отправлено.',
     manualSelectFallback:
       'Доступ к буферу обмена ограничен. Текст выделен — скопируйте его вручную (Ctrl+C / Cmd+C). Автоматически ничего не отправлено.',
-    textHeader: 'LoopNotch 0.4.0 — интерес к планируемому локальному помощнику автообзора',
+    textHeader: `LoopNotch ${APP_VERSION} — интерес к планируемому локальному помощнику автообзора`,
     textWorkflowPrefix: 'Нужные действия',
     textWorkflowNone: 'Не указано',
     textWillingnessPrefix: 'Отношение к ориентиру цены',

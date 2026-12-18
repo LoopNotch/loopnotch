@@ -146,6 +146,11 @@ export function toSafeVerifiedCheckFact(
     groupNumber: check.groupNumber,
     agent: sanitizeAgentName(check.agent, locale),
     projectId: check.projectId,
+    branchKnown: typeof check.gitBranch === 'string' && check.gitBranch.trim() !== '',
+    freshness: check.freshness ?? null,
+    successOnDifferentBranch: check.successOnDifferentBranch ?? false,
+    recoveryBranchComparison: check.recoveryBranchComparison ?? null,
+    recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
   };
 }
 

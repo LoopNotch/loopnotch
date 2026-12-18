@@ -33,6 +33,7 @@ interface PendingClaudeCall {
   callRef: string;
   model: string | null;
   gitBranch: string | null;
+  gitBranchExplicit: boolean;
 }
 
 function extractToolResultText(content: unknown): string {
@@ -144,10 +145,12 @@ export function createClaudeParser(
             record.message.model.trim()
               ? record.message.model.trim()
               : currentModel;
-          const gitBranch =
+          const explicitCallBranch =
             typeof record.gitBranch === 'string' && record.gitBranch.trim()
               ? record.gitBranch.trim()
-              : currentGitBranch;
+              : null;
+          const gitBranch = explicitCallBranch ?? currentGitBranch;
+          const gitBranchExplicit = explicitCallBranch !== null;
 
           pending.set(callId, {
             sessionId,
@@ -159,6 +162,7 @@ export function createClaudeParser(
             callRef: ref,
             model,
             gitBranch,
+            gitBranchExplicit,
           });
           continue;
         }
@@ -209,12 +213,28 @@ export function createClaudeParser(
           }
 
           const completedTs = parseTimestamp(record.timestamp);
-          const gitBranch =
-            call.gitBranch ??
-            (typeof record.gitBranch === 'string' && record.gitBranch.trim()
+          const explicitResultBranch =
+            typeof record.gitBranch === 'string' && record.gitBranch.trim()
               ? record.gitBranch.trim()
-              : currentGitBranch);
-          const gitSource: GitMetadataSource = gitBranch !== null ? 'record' : null;
+              : null;
+          let gitBranch: string | null;
+          let gitSource: GitMetadataSource;
+          if (call.gitBranchExplicit && call.gitBranch !== null) {
+            gitBranch = call.gitBranch;
+            gitSource = 'record';
+          } else if (explicitResultBranch !== null) {
+            gitBranch = explicitResultBranch;
+            gitSource = 'record';
+          } else if (call.gitBranch !== null) {
+            gitBranch = call.gitBranch;
+            gitSource = 'session_meta';
+          } else if (currentGitBranch !== null) {
+            gitBranch = currentGitBranch;
+            gitSource = 'session_meta';
+          } else {
+            gitBranch = null;
+            gitSource = null;
+          }
 
           const ev: RunEvent = {
             agent: 'Claude Code',

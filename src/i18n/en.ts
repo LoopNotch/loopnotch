@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { Dictionary } from './types';
 import type { StatusReason } from '../core/types';
+import { APP_VERSION } from '../version';
 
 export const STATUS_REASONS_EN: Record<StatusReason, string> = {
   exit_zero: 'exit code 0',
@@ -132,10 +133,11 @@ export const en: Dictionary = {
       'This check previously failed on another branch and has no subsequent passing run on that branch.',
     passBranchUnknown: 'Passing branch unknown',
     passBranchUnknownDesc:
-      'The latest run passed, but its branch is missing — neither branch match nor difference with the failing run can be confirmed.',
+      'The latest run passed, but its branch is unknown — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
     errorBranchUnknown: 'Failing branch unknown',
     errorBranchUnknownDesc:
-      'The latest run passed, but the branch of the earlier failing run is missing — neither branch match nor difference can be confirmed.',
+      'The latest run passed, but the branch of the earlier failing run is unknown — neither branch match nor difference can be confirmed, so the original check stays open.',
+    branchUnknown: 'branch unknown',
     latestRunPrefix: 'Latest run:',
     sameBranchNoCommitAmbiguous: 'Latest run: latest known branch, commit unknown',
     checksCountOne: 'check',
@@ -222,7 +224,13 @@ export const en: Dictionary = {
     outputTruncated: 'output truncated',
     parallelOverlap: 'overlapping run times',
     clusterLabel: 'Error group #',
-    verifiedCheckTitle: 'Latest verified project check',
+    verifiedCheckTitle: 'Last successful check',
+    verifiedCheckBranchUnknown: 'Branch unknown — relevance unconfirmed',
+    verifiedCheckDifferentBranch: 'Different branch — relevance unconfirmed',
+    verifiedCheckDifferentCommit: 'Older commit — relevance unconfirmed',
+    verifiedCheckRelevanceUnconfirmed: 'Relevance unconfirmed',
+    verifiedCheckUnconfirmedNote:
+      'The command exited 0, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
     commandPrefix: 'Command',
     startedPrefix: 'Started',
     completedPrefix: 'Completed',
@@ -233,10 +241,12 @@ export const en: Dictionary = {
       'The latest run passed and matches the latest known code version in the logs, but it ran on a different Git branch. The fix is not confirmed for the branch where the error occurred — confirm the target branch before re-running.',
     crossBranchSameBranchNoCommitBanner:
       'The latest run passed on the latest known branch in the logs (commit unknown), which differs from the branch where the command failed. The fix is not confirmed for the failing branch — confirm the target branch before re-running.',
+    unknownBranchUnconfirmedVerdict: 'Branch unknown — unconfirmed',
+    branchUnknown: 'branch unknown',
     unknownPassBranchBanner:
-      'The latest run passed, but its Git branch was not recorded in the logs. Neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch before re-running.',
+      'The latest run passed, but its Git branch is unknown (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
     unknownErrorBranchBanner:
-      'The latest run passed, but the Git branch of the earlier failing run was not recorded. Neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
+      'The latest run passed, but the Git branch of the earlier failing run is unknown. The original check remains open: neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
     multiClusterBanner:
       'Multiple distinct error clusters detected — runs within each group share identical output, but the groups differ from each other.',
     parallelBanner: 'Some runs of this command overlapped in time (parallel execution).',
@@ -266,6 +276,7 @@ export const en: Dictionary = {
     filePrefix: 'File',
     parallelRun: 'Parallel run',
     gitMetaPrefix: 'Branch',
+    branchUnknown: 'branch unknown',
     commitPrefix: 'commit',
     dirtyTree: 'uncommitted changes present',
     cleanTree: 'working tree clean',
@@ -341,10 +352,10 @@ export const en: Dictionary = {
       },
       opencode: {
         name: 'OpenCode',
-        desc: 'exported .json via CLI',
-        macos: 'opencode export <sessionID> > session.json',
-        linux: 'opencode export <sessionID> > session.json',
-        windows: 'opencode export <sessionID> > session.json',
+        desc: 'exported .json via CLI (v1 / v2)',
+        macos: 'opencode session export <sessionID> > session.json',
+        linux: 'opencode session export <sessionID> > session.json',
+        windows: 'opencode session export <sessionID> > session.json',
       },
       antigravity: {
         name: 'Antigravity',
@@ -379,7 +390,7 @@ export const en: Dictionary = {
     formats: {
       codex: 'Codex — JSONL (session_meta, turn_context, response_item, local_shell_call, item_completed CommandExecution).',
       claude: 'Claude Code — JSONL with Bash tool_use / tool_result pairs and gitBranch metadata.',
-      opencode: 'OpenCode — JSON export with info and messages[].parts (bash/shell tools).',
+      opencode: 'OpenCode — JSON export (v1 info/messages[].parts and v2 content[]/shell, bash/shell tools).',
       antigravity: 'Antigravity — transcript.jsonl or transcript_full.jsonl (single and multi-tool run_command turns).',
     },
     ccusageTitle: 'Optional ccusage spend import (tested with ccusage 20.1.3)',
@@ -665,7 +676,7 @@ export const en: Dictionary = {
       'Text copied to clipboard for voluntary emailing — nothing was sent automatically.',
     manualSelectFallback:
       'Clipboard access was restricted. The text is selected — copy it manually (Ctrl+C / Cmd+C). Nothing was sent automatically.',
-    textHeader: 'LoopNotch 0.4.0 — interest in planned local automatic review helper',
+    textHeader: `LoopNotch ${APP_VERSION} — interest in planned local automatic review helper`,
     textWorkflowPrefix: 'Useful actions',
     textWorkflowNone: 'Not specified',
     textWillingnessPrefix: 'Price reference feedback',

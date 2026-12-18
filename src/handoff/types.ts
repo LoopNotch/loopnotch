@@ -72,6 +72,11 @@ export interface SafeVerifiedCheckFact {
   groupNumber: number;
   agent: string;
   projectId: number;
+  branchKnown: boolean;
+  freshness: CheckFreshness | null;
+  successOnDifferentBranch: boolean;
+  recoveryBranchComparison: BranchComparison | null;
+  recoveryBranchMissingSide: MissingBranchSide;
 }
 
 export interface SafeCheckRow {

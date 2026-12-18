@@ -1,9 +1,18 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it } from 'vitest';
+import { parseLogContent } from '../src/adapters';
+import { isOpenVerificationGroup } from '../src/ccusage/index';
 import { analyze, stripRawOutputsForUi } from '../src/core/analyze';
-import { applyGitStateTracking } from '../src/core/gitState';
+import { applyGitStateTracking, isBranchInvalidatingEvent } from '../src/core/gitState';
 import { LIMITS, type AgentName, type RunEvent, type RunStatus } from '../src/core/types';
 import { isVerificationCommand } from '../src/core/verifyCmd';
+import { buildCaseHandoff, buildReportHandoff, getDefaultSelection } from '../src/handoff/index';
+import {
+  getFilterCounts,
+  getVerifiedCheckDisplayState,
+  isUnconfirmedRecoveryBranch,
+  matchesCaseFilter,
+} from '../src/ui/utils';
 
 function makeEvent(overrides: Partial<RunEvent> = {}): RunEvent {
   const startedAt = overrides.startedAt ?? 1_700_000_000_000;
@@ -723,5 +732,340 @@ describe('analyze', () => {
       makeEvent({ sessionId: 's1', cmd: 'npm test', status: 'ok', startedAt: t + 5000, completedAt: t + 6000 }),
     ]);
     expect(bgReport.groups[0]!.hasParallelRuns).toBe(true);
+  });
+
+  it('FAIL -> silent branch switch -> PASS (Codex session_meta) resets branch and commit and keeps check open', () => {
+    const codexLog = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: {
+          id: 'codex-silent-switch',
+          cwd: '/repo/app',
+          git: { branch: 'feat/auth', commit_hash: '1111111aaaa' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'c1',
+          arguments: '{"cmd":"pytest"}',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:02Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'c1',
+          output: 'Process exited with code 1\nOutput:\nAssertionError: auth token expired',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:10Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'c2',
+          arguments: '{"cmd":"git switch -q main"}',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:11Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'c2',
+          output: 'Process exited with code 0\nOutput:\n',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:20Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'c3',
+          arguments: '{"cmd":"pytest"}',
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-15T10:00:22Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'c3',
+          output: 'Process exited with code 0\nOutput:\n1 passed',
+        },
+      }),
+    ].join('\n');
+
+    const parsed = parseLogContent(codexLog, 1, 'codex-silent.jsonl');
+    const report = analyze(parsed.events);
+    const project = report.projects[0]!;
+    const switchGroup = report.groups.find((g) => g.cmd === 'git switch -q main')!;
+    const pytestGroup = report.groups.find((g) => g.cmd === 'pytest')!;
+
+    expect(switchGroup.runs[0]!.gitBranch).toBeNull();
+    expect(switchGroup.runs[0]!.gitCommit).toBeNull();
+    expect(switchGroup.runs[0]!.gitSource).toBeNull();
+    expect(isBranchInvalidatingEvent(switchGroup.runs[0]!)).toBe(true);
+
+    expect(pytestGroup.runs[0]!.gitBranch).toBe('feat/auth');
+    expect(pytestGroup.runs[0]!.gitCommit).toBe('1111111aaaa');
+    expect(pytestGroup.runs[1]!.gitBranch).toBeNull();
+    expect(pytestGroup.runs[1]!.gitCommit).toBeNull();
+    expect(pytestGroup.runs[1]!.gitSource).toBeNull();
+
+    expect(project.latestGitBranch).toBeNull();
+    expect(project.latestGitCommit).toBeNull();
+
+    expect(pytestGroup.recoveredAfterFailure).toBe(false);
+    expect(pytestGroup.successOnDifferentBranch).toBe(false);
+    expect(pytestGroup.recoveryBranchComparison).toBe('unknown');
+    expect(pytestGroup.recoveryBranchMissingSide).toBe('pass');
+    expect(pytestGroup.freshness).toBe('version_unknown');
+    expect(isOpenVerificationGroup(pytestGroup)).toBe(true);
+    expect(isUnconfirmedRecoveryBranch(pytestGroup)).toBe(true);
+    expect(matchesCaseFilter(pytestGroup, 'unresolved')).toBe(true);
+    expect(matchesCaseFilter(pytestGroup, 'passedLatest')).toBe(false);
+
+    const counts = getFilterCounts(report.groups);
+    expect(counts.unresolved).toBe(1);
+    expect(counts.passedLatest).toBe(0);
+
+    const sel = getDefaultSelection(report);
+    expect(sel.selectedGroupKeys).toEqual([pytestGroup.key]);
+    const briefRu = buildCaseHandoff(pytestGroup, 'brief', { locale: 'ru' }).text;
+    const reportEn = buildReportHandoff(report, sel, 'brief', { locale: 'en' }).text;
+    expect(briefRu).toContain('ветку успешного запуска установить нельзя');
+    expect(briefRu).not.toContain('feat/auth');
+    expect(briefRu).not.toContain('на другой ветке');
+    expect(reportEn).toMatch(/branch of the passing run could not be determined|passing run branch unknown/i);
+    expect(reportEn).not.toContain('feat/auth');
+    expect(reportEn).not.toContain('different branch');
+  });
+
+  it('resets command-tracked branch and commit on silent checkout/redirected switch and restores cleanly on fresh git output', () => {
+    const t = 1_700_000_000_000;
+
+    // Case 1: git checkout -q other -> PASS (both null, open) -> fresh git status -sb + rev-parse restores
+    const events: RunEvent[] = [
+      makeEvent({ sessionId: 's1', cmd: 'git status -sb', status: 'ok', output: '## feat/api...origin/feat/api', startedAt: t }),
+      makeEvent({ sessionId: 's1', cmd: 'git rev-parse HEAD', status: 'ok', output: '1111111', startedAt: t + 1000 }),
+      makeEvent({ sessionId: 's1', cmd: 'pytest', status: 'error', output: 'AssertionError', startedAt: t + 2000 }),
+      makeEvent({ sessionId: 's1', cmd: 'git checkout -q other', status: 'ok', output: '', startedAt: t + 3000 }),
+      makeEvent({ sessionId: 's1', cmd: 'pytest', status: 'ok', output: '1 passed', startedAt: t + 4000 }),
+    ];
+
+    const midReport = analyze(events);
+    const midPytest = midReport.groups.find((g) => g.cmd === 'pytest')!;
+    const midSwitch = midReport.groups.find((g) => g.cmd === 'git checkout -q other')!;
+    expect(midSwitch.runs[0]!.gitBranch).toBeNull();
+    expect(midSwitch.runs[0]!.gitCommit).toBeNull();
+    expect(midPytest.runs[0]!.gitBranch).toBe('feat/api');
+    expect(midPytest.runs[0]!.gitCommit).toBe('1111111');
+    expect(midPytest.runs[1]!.gitBranch).toBeNull();
+    expect(midPytest.runs[1]!.gitCommit).toBeNull();
+    expect(midReport.projects[0]!.latestGitBranch).toBeNull();
+    expect(midReport.projects[0]!.latestGitCommit).toBeNull();
+    expect(midPytest.recoveredAfterFailure).toBe(false);
+    expect(midPytest.recoveryBranchComparison).toBe('unknown');
+    expect(midPytest.recoveryBranchMissingSide).toBe('pass');
+    expect(isOpenVerificationGroup(midPytest)).toBe(true);
+
+    // Now fresh git metadata arrives after the silent switch
+    const restoredReport = analyze([
+      ...events,
+      makeEvent({ sessionId: 's1', cmd: 'git status -sb', status: 'ok', output: '## other', startedAt: t + 5000 }),
+      makeEvent({ sessionId: 's1', cmd: 'git rev-parse HEAD', status: 'ok', output: '2222222', startedAt: t + 6000 }),
+      makeEvent({ sessionId: 's1', cmd: 'npm test', status: 'ok', output: 'ok', startedAt: t + 7000 }),
+    ]);
+    expect(restoredReport.projects[0]!.latestGitBranch).toBe('other');
+    expect(restoredReport.projects[0]!.latestGitCommit).toBe('2222222');
+    const npmTestGroup = restoredReport.groups.find((g) => g.cmd === 'npm test')!;
+    expect(npmTestGroup.last.gitBranch).toBe('other');
+    expect(npmTestGroup.last.gitCommit).toBe('2222222');
+    expect(npmTestGroup.freshness).toBe('matches_known_version');
+    // Unconfirmed recovery check sorts at open priority tier 1 ahead of matches_known_version
+    expect(restoredReport.projects[0]!.checks.map((c) => c.cmd)).toEqual(['pytest', 'npm test']);
+
+    // Case 2: harmless output redirections & &&-chained silent switches
+    const chainedCases = [
+      'git checkout other >/dev/null 2>&1',
+      'git switch -q other 2>/dev/null',
+      'git switch -q other &>/dev/null',
+      'git switch -q other 1>/dev/null 2>&1',
+      'git switch -q other && echo ok',
+      'cd /repo/app && git switch -q other',
+      'git checkout -qb new-branch',
+      'git checkout -',
+    ];
+    for (const switchCmd of chainedCases) {
+      const chainEvents: RunEvent[] = [
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'git status -sb', status: 'ok', output: '## feat/base', startedAt: t }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'git rev-parse HEAD', status: 'ok', output: 'aaaa111', startedAt: t + 100 }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'error', output: 'fail', startedAt: t + 200 }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: switchCmd, status: 'ok', output: switchCmd.includes('echo ok') ? 'ok' : '', startedAt: t + 300 }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'ok', output: 'pass', startedAt: t + 400 }),
+      ];
+      const rep = analyze(chainEvents);
+      const pg = rep.groups.find((g) => g.cmd === 'pytest')!;
+      expect(pg.last.gitBranch, switchCmd).toBeNull();
+      expect(pg.last.gitCommit, switchCmd).toBeNull();
+      expect(rep.projects[0]!.latestGitBranch, switchCmd).toBeNull();
+      expect(rep.projects[0]!.latestGitCommit, switchCmd).toBeNull();
+      expect(pg.recoveredAfterFailure, switchCmd).toBe(false);
+      expect(pg.recoveryBranchComparison, switchCmd).toBe('unknown');
+      expect(pg.recoveryBranchMissingSide, switchCmd).toBe('pass');
+    }
+  });
+
+  it('guards failed switches, file checkouts, cross-repo switches, and handles detached HEAD switches accurately', () => {
+    const t = 1_700_000_000_000;
+
+    // 1. Guards that must NOT clear branch or commit
+    const nonClearingCases: Array<{ cmd: string; status?: RunStatus; output?: string }> = [
+      { cmd: 'git switch -q main', status: 'error', output: 'error: pathspec' },
+      { cmd: 'git checkout -- src/app.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout .', status: 'ok', output: '' },
+      { cmd: 'git checkout ./src/app.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout ../other.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout /abs/file.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout HEAD src/app.ts', status: 'ok', output: '' },
+      { cmd: 'git checkout -p main', status: 'ok', output: '' },
+      { cmd: 'git checkout --ours src/app.ts', status: 'ok', output: '' },
+      { cmd: 'git switch --help', status: 'ok', output: '' },
+      { cmd: 'git -C /other/repo switch -q main', status: 'ok', output: '' },
+      { cmd: 'git --git-dir=/other/.git switch -q main', status: 'ok', output: '' },
+      { cmd: 'git --work-tree=/other switch -q main', status: 'ok', output: '' },
+      { cmd: 'cd /other/repo && git switch -q main', status: 'ok', output: '' },
+      { cmd: 'git switch -q main; echo ok', status: 'ok', output: 'ok' },
+    ];
+
+    for (const tc of nonClearingCases) {
+      const evs: RunEvent[] = [
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'error', output: 'fail', gitBranch: 'feat/keep', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: tc.cmd, status: tc.status ?? 'ok', output: tc.output ?? '', gitBranch: 'feat/keep', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 1000 }),
+        makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'ok', output: 'pass', gitBranch: 'feat/keep', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 2000 }),
+      ];
+      const rep = analyze(evs);
+      const pg = rep.groups.find((g) => g.cmd === 'pytest')!;
+      expect(pg.last.gitBranch, tc.cmd).toBe('feat/keep');
+      expect(pg.last.gitCommit, tc.cmd).toBe('1111111');
+      expect(rep.projects[0]!.latestGitBranch, tc.cmd).toBe('feat/keep');
+      expect(rep.projects[0]!.latestGitCommit, tc.cmd).toBe('1111111');
+      expect(pg.recoveredAfterFailure, tc.cmd).toBe(true);
+      expect(pg.recoveryBranchComparison, tc.cmd).toBe('same');
+    }
+
+    // 2. Detached HEAD with "HEAD is now at abc1234" clears branch and captures fresh commit
+    const detachedLoudReport = analyze([
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'error', output: 'fail', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t }),
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'git switch --detach abc1234', status: 'ok', output: "Note: switching to 'abc1234'.\nHEAD is now at abc1234 Fix race", gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 1000 }),
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'ok', output: 'pass', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 2000 }),
+    ]);
+    const detLoudPytest = detachedLoudReport.groups.find((g) => g.cmd === 'pytest')!;
+    expect(detLoudPytest.last.gitBranch).toBeNull();
+    expect(detLoudPytest.last.gitCommit).toBe('abc1234');
+    expect(detLoudPytest.last.gitSource).toBe('git_command');
+    expect(detachedLoudReport.projects[0]!.latestGitBranch).toBeNull();
+    expect(detachedLoudReport.projects[0]!.latestGitCommit).toBe('abc1234');
+    expect(detLoudPytest.recoveredAfterFailure).toBe(false);
+    expect(detLoudPytest.recoveryBranchComparison).toBe('unknown');
+    expect(detLoudPytest.recoveryBranchMissingSide).toBe('pass');
+
+    // 3. Silent --detach clears BOTH branch and commit
+    const detachedSilentReport = analyze([
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'error', output: 'fail', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t }),
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'git checkout --detach -q HEAD~1', status: 'ok', output: '', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 1000 }),
+      makeEvent({ sessionId: 's1', cwd: '/repo/app', cmd: 'pytest', status: 'ok', output: 'pass', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 2000 }),
+    ]);
+    const detSilentPytest = detachedSilentReport.groups.find((g) => g.cmd === 'pytest')!;
+    expect(detSilentPytest.last.gitBranch).toBeNull();
+    expect(detSilentPytest.last.gitCommit).toBeNull();
+    expect(detachedSilentReport.projects[0]!.latestGitBranch).toBeNull();
+    expect(detachedSilentReport.projects[0]!.latestGitCommit).toBeNull();
+    expect(detSilentPytest.recoveredAfterFailure).toBe(false);
+    expect(detSilentPytest.recoveryBranchComparison).toBe('unknown');
+    expect(detSilentPytest.recoveryBranchMissingSide).toBe('pass');
+  });
+
+  it('ignores non-command git switch mentions, isolates projects, preserves Claude per-record branch recovery, and qualifies lastVerifiedCheck', () => {
+    const t = 1_700_000_000_000;
+
+    // 1. Extraneous git switch mentions in command args/output/comments must NOT clear branch
+    const mentionCases = [
+      { cmd: 'echo "git switch -q main"', output: 'git switch -q main' },
+      { cmd: '# git switch -q main', output: '' },
+      { cmd: 'pytest -k switch_branch', output: 'Running git switch -q main helper test\n1 passed' },
+    ];
+    for (const mc of mentionCases) {
+      const rep = analyze([
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: 'pytest', status: 'error', output: 'fail', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t }),
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: mc.cmd, status: 'ok', output: mc.output, gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 100 }),
+        makeEvent({ sessionId: 's-mention', cwd: '/repo/a', cmd: 'pytest', status: 'ok', output: 'ok', gitBranch: 'feat/auth', gitCommit: '1111111', gitSource: 'session_meta', startedAt: t + 200 }),
+      ]);
+      const pg = rep.groups.find((g) => g.cmd === 'pytest')!;
+      expect(pg.last.gitBranch, mc.cmd).toBe('feat/auth');
+      expect(pg.recoveredAfterFailure, mc.cmd).toBe(true);
+      expect(getVerifiedCheckDisplayState(rep.projects[0]!.lastVerifiedCheck!)).toEqual({
+        kind: 'confirmed',
+        tone: 'success',
+      });
+    }
+
+    // 2. Two independent projects in the same session do not mix Git state
+    const multiProjectReport = analyze([
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'pytest -q', status: 'error', output: 'fail', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/b', cmd: 'npm test', status: 'error', output: 'fail', gitBranch: 'feat/b', gitCommit: 'bbb2222', gitSource: 'session_meta', startedAt: t + 100 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'git switch -q main', status: 'ok', output: '', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t + 200 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/a', cmd: 'pytest -q', status: 'ok', output: 'ok', gitBranch: 'feat/a', gitCommit: 'aaa1111', gitSource: 'session_meta', startedAt: t + 300 }),
+      makeEvent({ sessionId: 's-multi', cwd: '/repo/b', cmd: 'npm test', status: 'ok', output: 'ok', gitBranch: 'feat/b', gitCommit: 'bbb2222', gitSource: 'session_meta', startedAt: t + 400 }),
+    ]);
+    const projA = multiProjectReport.projects.find((p) => p.scope === '/repo/a')!;
+    const projB = multiProjectReport.projects.find((p) => p.scope === '/repo/b')!;
+    const groupA = multiProjectReport.groups.find((g) => g.scope === '/repo/a' && g.cmd === 'pytest -q')!;
+    const groupB = multiProjectReport.groups.find((g) => g.scope === '/repo/b' && g.cmd === 'npm test')!;
+    expect(projA.latestGitBranch).toBeNull();
+    expect(groupA.last.gitBranch).toBeNull();
+    expect(groupA.recoveredAfterFailure).toBe(false);
+    expect(getVerifiedCheckDisplayState(projA.lastVerifiedCheck!)).toEqual({
+      kind: 'branch_unknown',
+      tone: 'warning',
+    });
+    expect(projB.latestGitBranch).toBe('feat/b');
+    expect(groupB.last.gitBranch).toBe('feat/b');
+    expect(groupB.recoveredAfterFailure).toBe(true);
+    expect(getVerifiedCheckDisplayState(projB.lastVerifiedCheck!)).toEqual({
+      kind: 'confirmed',
+      tone: 'success',
+    });
+
+    // 3. Claude Code per-record gitBranch after a silent switch updates later runs without mutating historical pass,
+    // and a subsequent confirmed pass on the original branch closes the check.
+    const claudeLines = [
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:00Z', gitBranch: 'feat/auth-refresh', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:01Z', gitBranch: 'feat/auth-refresh', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', is_error: true, content: 'FAILED' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u2', name: 'Bash', input: { command: 'git switch -q main' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:03Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u2', is_error: false, content: '' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:04Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u3', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:05Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u3', is_error: false, content: '1 passed' }] } }),
+      JSON.stringify({ type: 'assistant', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:06Z', gitBranch: 'feat/auth-refresh', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'u4', name: 'Bash', input: { command: 'pytest -q' } }] } }),
+      JSON.stringify({ type: 'user', sessionId: 'claude-silent', cwd: '/repo/c', timestamp: '2026-12-01T10:00:07Z', gitBranch: 'feat/auth-refresh', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u4', is_error: false, content: '1 passed' }] } }),
+    ].join('\n');
+    const claudeReport = analyze(parseLogContent(claudeLines, 1, 'claude-silent.jsonl').events);
+    const claudePytest = claudeReport.groups.find((g) => g.cmd === 'pytest -q')!;
+    expect(claudePytest.runs[0]!.gitBranch).toBe('feat/auth-refresh');
+    expect(claudePytest.runs[1]!.gitBranch).toBeNull();
+    expect(claudePytest.runs[2]!.gitBranch).toBe('feat/auth-refresh');
+    expect(claudePytest.recoveredAfterFailure).toBe(true);
+    expect(getVerifiedCheckDisplayState(claudeReport.projects[0]!.lastVerifiedCheck!)).toEqual({
+      kind: 'confirmed',
+      tone: 'success',
+    });
   });
 });

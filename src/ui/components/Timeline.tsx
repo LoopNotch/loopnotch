@@ -29,6 +29,7 @@ export function Timeline({ runs, locale, dict }: TimelineProps) {
     : runs.map((_, i) => i);
   const date = (r: RunEvent) => formatDateLong(r.startedAt, locale);
   const oneDay = runs.length > 0 && date(runs[0]!) === date(runs.at(-1)!);
+  const hasAnyBranchInRuns = runs.some((x) => Boolean(x.gitBranch));
 
   return (
     <section
@@ -123,17 +124,22 @@ export function Timeline({ runs, locale, dict }: TimelineProps) {
                       ? dict.timeline.notRecorded
                       : formatTimestamp(r.completedAt, locale, dict)}
                   </p>
-                  {(r.gitBranch || r.gitCommit) && (
+                  {(r.gitBranch || r.gitCommit || hasAnyBranchInRuns) && (
                     <p>
-                      {r.gitBranch && (
+                      {r.gitBranch ? (
                         <>
                           {dict.timeline.gitMetaPrefix} ·{' '}
                           <code>{r.gitBranch}</code>
                         </>
+                      ) : (
+                        <>
+                          {dict.timeline.gitMetaPrefix} ·{' '}
+                          <span>{dict.timeline.branchUnknown}</span>
+                        </>
                       )}
-                      {r.gitBranch && r.gitCommit && ' · '}
                       {r.gitCommit && (
                         <>
+                          {' · '}
                           {dict.timeline.commitPrefix} ·{' '}
                           <code>{r.gitCommit.slice(0, 12)}</code>
                         </>

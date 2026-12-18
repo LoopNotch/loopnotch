@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { AgentName } from '../../core/types';
+import { APP_VERSION } from '../../version';
 
 const strokes = {
   folder:
@@ -67,7 +68,7 @@ export function Wordmark({ tagline }: { tagline?: string }) {
         <path d="m10 22 12-12" />
       </svg>
       <strong>LoopNotch</strong>
-      <small>0.4.0</small>
+      <small>{APP_VERSION}</small>
     </div>
   );
 }
