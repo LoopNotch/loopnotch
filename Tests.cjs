@@ -420,4 +420,131 @@ assert.equal(opV2Res.events[0].status, 'error');
 assert.equal(opV2Res.events[1].status, 'ok');
 assert.equal(opV2Res.events[1].cwd, '/demo/v2');
 
-console.log('36 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 regressions)');
+// --- LoopNotch 0.4.2 regression checks ---
+// 21. Compound, semicolon, trailing --, literal shell wrapper, and guard cases (all 15 audit patterns + compound-sha)
+function runSwitchScenario(switchCmd, exitCode, switchOutput, commitHash) {
+  const log = [
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:00Z',
+      type: 'session_meta',
+      payload: {
+        id: 'atlas-1',
+        cwd: '/atlas',
+        git: Object.assign(
+          { branch: 'feat/auth-refresh' },
+          commitHash ? { commit_hash: commitHash } : {}
+        ),
+      },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:01Z',
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'a', arguments: '{"cmd":"pytest -q"}' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:02Z',
+      type: 'response_item',
+      payload: { type: 'function_call_output', call_id: 'a', output: 'Process exited with code 1\nOutput:\nFAILED' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:03Z',
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'b', arguments: JSON.stringify({ cmd: switchCmd }) },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:04Z',
+      type: 'response_item',
+      payload: { type: 'function_call_output', call_id: 'b', output: `Process exited with code ${exitCode}\nOutput:\n${switchOutput || ''}` },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:05Z',
+      type: 'response_item',
+      payload: { type: 'function_call', name: 'exec_command', call_id: 'c', arguments: '{"cmd":"pytest -q"}' },
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-01T10:00:06Z',
+      type: 'response_item',
+      payload: { type: 'function_call_output', call_id: 'c', output: 'Process exited with code 0\nOutput:\n1 passed' },
+    }),
+  ].join('\n');
+  const rep = engine.analyze(engine.parseLogContent(log, 1, 'scenario.jsonl').events);
+  const g = rep.groups.find((gr) => gr.cmd === 'pytest -q');
+  return { rep, g };
+}
+
+for (const [cmd, exitCode, out, expBranch] of [
+  ['git switch -q main', 0, '', null],
+  ['git -C /atlas switch -q main', 0, '', null],
+  ['git -C . switch -q main', 0, '', null],
+  ['git switch -q -- main', 0, '', null],
+  ['git switch -q main && git branch --show-current', 0, 'main', 'main'],
+  ['git switch -q main && echo ready', 0, 'ready', null],
+  ['git switch -q main; echo ready', 0, 'ready', null],
+  ['git checkout main --', 0, '', null],
+  ['bash -lc "git switch -q main"', 0, '', null],
+  ['git switch -q main && false', 1, '', null],
+  ['git switch -q main && pytest -q', 1, '', null],
+]) {
+  const { rep, g } = runSwitchScenario(cmd, exitCode, out);
+  assert.equal(g.runs[1].gitBranch || null, expBranch, cmd);
+  assert.equal(g.runs[1].gitCommit || null, null, cmd);
+  assert.equal(rep.projects[0].latestGitBranch || null, expBranch, cmd);
+  assert.equal(rep.projects[0].latestGitCommit || null, null, cmd);
+  assert.equal(g.recoveredAfterFailure, false, cmd);
+  assert.equal(engine.isOpenVerificationGroup(g), true, cmd);
+}
+
+for (const [cmd, exitCode] of [
+  ["echo 'git switch -q main'", 0],
+  ['git checkout -- file', 0],
+  ['git switch -q missing-branch', 128],
+  ['false && git switch -q main', 1],
+]) {
+  const { g } = runSwitchScenario(cmd, exitCode, '');
+  assert.equal(g.runs[1].gitBranch, 'feat/auth-refresh', cmd);
+  assert.equal(g.recoveredAfterFailure, true, cmd);
+  assert.equal(engine.isOpenVerificationGroup(g), false, cmd);
+}
+
+// 22. compound-sha: resets both branch and SHA and never claims matching/same-branch in handoff
+const compoundSha = runSwitchScenario(
+  'git switch -q main && false',
+  1,
+  '',
+  '9fb62f671c96c02889428c0a1849287dcdfa3697'
+);
+assert.equal(compoundSha.g.runs[0].gitCommit, '9fb62f671c96c02889428c0a1849287dcdfa3697');
+assert.equal(compoundSha.g.runs[1].gitBranch, null);
+assert.equal(compoundSha.g.runs[1].gitCommit, null);
+assert.equal(compoundSha.g.freshness, 'version_unknown');
+assert.equal(compoundSha.g.recoveredAfterFailure, false);
+assert.equal(engine.isOpenVerificationGroup(compoundSha.g), true);
+const compoundShaBriefRu = engine.buildCaseHandoff(compoundSha.g, 'brief', { locale: 'ru' }).text;
+assert.ok(!compoundShaBriefRu.includes('совпадает известная версия кода'));
+assert.ok(!compoundShaBriefRu.includes('та же ветка, коммит неизвестен'));
+
+// 23. Two known commits on same branch & late-completing event protection
+const sameBranchOlder = engine.analyzeCompat([
+  { cmd: 'pytest -q', t: t0, startedAt: t0, completedAt: t0 + 500, ok: true, output: 'ok', gitBranch: 'main', gitCommit: 'aaa1111' },
+  { cmd: 'git rev-parse HEAD', t: t0 + 1000, startedAt: t0 + 1000, completedAt: t0 + 1100, ok: true, output: 'bbb2222', gitBranch: 'main', gitCommit: 'bbb2222' },
+]).report;
+const sameBranchOlderPytest = sameBranchOlder.groups.find((g) => g.cmd === 'pytest -q');
+assert.equal(sameBranchOlderPytest.freshness, 'different_commit');
+assert.equal(engine.isOpenVerificationGroup(sameBranchOlderPytest), true);
+
+const sameBranchFixed = engine.analyzeCompat([
+  { cmd: 'pytest -q', t: t0, startedAt: t0, completedAt: t0 + 500, ok: false, output: 'err', gitBranch: 'main', gitCommit: 'aaa1111' },
+  { cmd: 'pytest -q', t: t0 + 1000, startedAt: t0 + 1000, completedAt: t0 + 1500, ok: true, output: 'ok', gitBranch: 'main', gitCommit: 'bbb2222' },
+]).report;
+assert.equal(sameBranchFixed.groups[0].recoveredAfterFailure, true);
+assert.equal(sameBranchFixed.groups[0].freshness, 'matches_known_version');
+
+const lateSwitchReport = engine.analyzeCompat([
+  { sid: 's-late', dir: '/repo', cmd: 'npm run lint', t: t0, startedAt: t0, completedAt: t0 + 5000, ok: true, output: 'ok', gitBranch: 'feat/auth', gitCommit: 'aaa1111', gitSource: 'session_meta' },
+  { sid: 's-late', dir: '/repo', cmd: 'git switch -q main && git branch --show-current', t: t0 + 1000, startedAt: t0 + 1000, completedAt: t0 + 1500, ok: true, output: 'main', gitBranch: 'feat/auth', gitCommit: 'aaa1111', gitSource: 'session_meta' },
+  { sid: 's-late', dir: '/repo', cmd: 'pytest -q', t: t0 + 2000, startedAt: t0 + 2000, completedAt: t0 + 2500, ok: true, output: 'ok', gitBranch: 'feat/auth', gitCommit: 'aaa1111', gitSource: 'session_meta' },
+]).report;
+assert.equal(lateSwitchReport.projects[0].latestGitBranch, 'main');
+assert.equal(lateSwitchReport.projects[0].latestGitCommit, null);
+
+console.log('40 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 regressions)');

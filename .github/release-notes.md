@@ -1,32 +1,25 @@
-**A passing test after a branch switch may not verify the original failure.** LoopNotch 0.4.1 fixes a single-session Git tracking bug where a quiet branch switch inside a session could let a later pass inherit the original failing branch and falsely mark the check as resolved.
+**LoopNotch 0.4.2 (local candidate) closes compound, semicolon-chained, trailing-`--`, and wrapped branch-switch gaps found in 0.4.1.** Even when a silent branch switch is followed by a failing check or non-zero command (`git switch -q main && false`, `git switch -q main && pytest -q`, `git switch -q main; false`), or appears before `;`, with trailing `--` (`git checkout main --`), or inside a literal shell wrapper (`bash -lc "git switch -q main"`), LoopNotch now clears both stale branch and stale commit SHA until fresh Git state is recorded.
 
 ### Reproducible scenario
 
 ```text
-Session starts on feat/auth-refresh
-1. pytest -q              -> FAIL   (branch: feat/auth-refresh)
-2. git switch -q main     -> exit 0 (no branch output printed)
-3. pytest -q              -> PASS   (0.4.0 inherited feat/auth-refresh; 0.4.1 resets branch to unknown)
+Session starts on feat/auth-refresh (with or without commit SHA)
+1. pytest -q                         -> FAIL   (branch: feat/auth-refresh)
+2. git switch -q main && false       -> exit 1 (branch switched before && false)
+3. pytest -q                         -> PASS   (0.4.1 inherited feat/auth-refresh & SHA; 0.4.2 resets both to unknown)
 ```
 
-In 0.4.0, step 3 inherited `feat/auth-refresh` from the session header/prior state, closing the failure on `feat/auth-refresh`. In 0.4.1, a successful ref-switching `git switch` / `git checkout` or detached HEAD command without fresh Git metadata clears the tracked branch and commit until fresh Git state arrives—preserving the PASS result while keeping the original check open and marking its branch unknown.
+### What changed in 0.4.2 (local candidate)
 
-### What changed in 0.4.1
+- **Ordered segment & compound non-zero handling:** Processes `;` and `&&` segments in execution order (removing the `lastSemicolonIdx` skip so `git switch -q main; echo ready` is tracked) while preserving per-segment `cd`/`pushd`/`popd` and `-C` repo isolation. When a ref-switch invocation is followed by another segment in a chain (`git switch -q main && false`, `git switch -q main && pytest -q`, `git switch -q main; false`), both branch and commit are invalidated even on non-zero exit, while standalone failed switches (`git switch -q missing-branch`) and `false && git switch -q main` stay conservative and stdout is never trusted on non-zero exit.
+- **Accurate `checkout` `--` & `switch` target checks:** `git checkout -- file` and `git checkout HEAD -- file` remain file checkouts, while `git checkout main --` (zero pathspecs after `--`) invalidates branch/commit and `git checkout --` alone or `git switch -q` without a ref does not.
+- **Single-level literal shell wrapper unwrapping:** Unwraps depth-1 `sh`/`bash`/`zsh` (optional `/bin/`/`/usr/bin/`, optional `env`/`command` prefix) with `-c`/`-lc`/`-cl`/`-ec`/`-ce` or `-l -c` and a literal command string (no dynamic `$`/`` ` ``/`$(` expansion) through the same segment/tokenizer pipeline.
+- **Late-event & `turn_context` protection:** `applyGitStateTracking`, `resolveProjectGitState`, `isBranchInvalidatingEvent`, `isCommitInvalidatingEvent`, and Codex `updateGitFromMeta` ensure late-completing pre-switch events and stale `session_meta` / `commit_hash` never overwrite fresh post-switch state.
+- **Remaining shell-grammar limitations:** Pipelines (`|`), OR-lists (`||`), subshells (`(...)`), multiline scripts, functions/aliases, variable or command substitution (`$VAR`, `$(...)`, backticks), `eval`, nested wrappers beyond depth 1, and cross-directory relative `-C` chains stay conservatively unparsed.
 
-- **Accurate branch tracking after silent switches:** Resets tracked branch and commit on ref-switching `git switch`, `git checkout`, and `--detach` commands (including `&&`-chained and harmlessly redirected invocations) until fresh Git output or per-record metadata (`gitBranch` / `session_meta`) arrives, without rewriting historical runs. Guards against file-only checkouts (`git checkout -- file`, `git checkout .`), failed switches, cross-repo flags (`-C`, `--git-dir`, `--work-tree`, `cd <other>`), and non-command mentions of `git switch`.
-- **Clearer UI and handoff wording:** Replaced `Latest verified project check` with **Last successful check** and added an explicit warning indicator and badge (**Branch unknown — relevance unconfirmed**, plus corresponding cross-branch/commit states) in both the UI and handoff summaries when relevance cannot be confirmed.
-- **OpenCode V2 session export support:** Added parsing for OpenCode V2 JSON exports (`opencode session export <sessionID> > session.json`) covering `info.location.directory`, `assistant` `content[]` tool parts (`shell`/`bash`), top-level `shell` messages, `location-switched`, `state.content[]`, canceled/interrupted runs, running background shells, and empty output handling alongside V1 exports.
-- **Single source of version & 0.4.0 capabilities preserved:** Consolidated UI/metadata version strings in `src/version.ts` while keeping all existing local analysis, safe handoffs, and optional `ccusage 20.1.3` spend import unchanged.
+### Try & verify locally
 
-### Acknowledgments & honest limitations
+1. Build locally with `npm run build` and verify checksums in `dist/SHA256SUMS.txt`.
+2. Open `LoopNotch.html` (or `dist/LoopNotch-0.4.2-bundle.zip`) in a desktop browser via `file://` with network offline.
 
-- Thanks to `@vshulcz` and `@kayahickindev` in [Déjà Vu discussion #6728](https://github.com/vshulcz/deja-vu/discussions/6728) for highlighting the single-session branch-switch case that surfaced this bug. *(This release does not claim an official or accepted Déjà Vu integration.)*
-- LoopNotch analyzes shell command records from user-selected log files only; it cannot inspect your current working tree or uncommitted local changes outside those logs.
-- All 0.4.1 behaviors were verified on synthetic and fictional datasets in Node.js and Chromium (`file://`).
-
-### Try & verify offline
-
-1. Download **LoopNotch.html** (or **LoopNotch-0.4.1-bundle.zip**, which includes sample logs, offline docs, and `Tests.cjs`) and verify checksums against **SHA256SUMS.txt**.
-2. Open `LoopNotch.html` in a desktop browser via `file://` with network offline.
-
-[Source](https://github.com/LoopNotch/loopnotch/tree/v0.4.1) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.4.1/LICENSE) · [Share feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
+[Latest published release (v0.4.1)](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.1) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.4.1/LICENSE) · [Share feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
