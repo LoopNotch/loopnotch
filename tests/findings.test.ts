@@ -4,12 +4,13 @@ import { parseBatch, parseLogContent } from '../src/adapters/index';
 import { isOpenVerificationGroup, matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
 import {
+  deduplicateExternalCandidates,
   evaluateReviewFindings,
   FINDINGS_RULE_VERSION,
   renderFindingText,
   selectTopNextAction,
 } from '../src/core/findings';
-import type { RunEvent, RunStatus } from '../src/core/types';
+import type { ExternalRunCandidate, RunEvent, RunStatus } from '../src/core/types';
 import { createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { buildCaseHandoff, buildReportHandoff, getDefaultSelection } from '../src/handoff/index';
 import { getDictionary } from '../src/i18n/index';
@@ -525,5 +526,210 @@ describe('LoopNotch 0.5.0 verifiable rules (LN-R01..LN-R04), order invariance, s
     expect(dupRep.totalRuns).toBe(2);
     expect(dupRep.duplicateCount).toBe(2);
     expect(dupBatch.diagnostics[1]?.duplicateFile).toBe(true);
+  });
+
+  it('P0.3: emits open ambiguous_run_order finding with both frontier refs, skips R01/R02, and handles ambiguous_tool_result', () => {
+    const t = 1_700_000_000_000;
+    const makePair = (passSid: string, failSid: string) => [
+      makeEvent({
+        agent: 'Codex',
+        sessionId: passSid,
+        callId: 'c-pass',
+        cwd: '/repo/amb',
+        cmd: 'pytest -q',
+        status: 'ok',
+        output: 'ok',
+        gitBranch: 'main',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+      makeEvent({
+        agent: 'Claude Code',
+        sessionId: failSid,
+        callId: 'c-fail',
+        cwd: '/repo/amb',
+        cmd: 'pytest -q',
+        status: 'error',
+        output: 'boom',
+        gitBranch: 'feat',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+    ];
+
+    const eval1 = evaluateReviewFindings(analyze(makePair('a-pass', 'z-fail')));
+    const eval2 = evaluateReviewFindings(analyze(makePair('z-pass', 'a-fail')));
+
+    for (const ev of [eval1, eval2]) {
+      expect(ev.findings.some((f) => f.ruleId === 'LN-R01-branch-verification')).toBe(false);
+      expect(ev.findings.some((f) => f.ruleId === 'LN-R02-commit-applicability')).toBe(false);
+      const r04 = ev.findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+      expect(r04.status).toBe('insufficient_data');
+      expect(r04.tier).toBe(10);
+      expect(r04.isOpen).toBe(true);
+      expect(r04.reasonCode).toBe('ambiguous_run_order');
+      expect(r04.missingDataCode).toBe('unconfirmed_chronological_order');
+      expect(r04.nextActionCode).toBe('rerun_to_confirm_outcome');
+      expect(r04.evidenceRefs.map((r) => r.role)).toEqual(['failure', 'pass']);
+      const enText = renderFindingText(r04, 'en');
+      const ruText = renderFindingText(r04, 'ru');
+      expect(enText.whatIsVisible).toMatch(/equal timestamps/i);
+      expect(ruText.whatIsVisible).toMatch(/одинаковые метки времени/i);
+    }
+
+    // Ambiguous tool result pairing emits ambiguous_tool_result
+    const ambToolRep = analyze([
+      makeEvent({
+        cmd: 'pytest -q',
+        status: 'unknown',
+        statusReason: 'ambiguous',
+        ok: null,
+        completedAt: null,
+        startedAt: t,
+      }),
+    ]);
+    const ambToolEval = evaluateReviewFindings(ambToolRep);
+    const r04Amb = ambToolEval.findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(r04Amb.reasonCode).toBe('ambiguous_tool_result');
+    expect(r04Amb.missingDataCode).toBe('ambiguous_tool_result');
+    expect(renderFindingText(r04Amb, 'en').whatIsVisible).toMatch(/multiple pending tool calls/i);
+    expect(renderFindingText(r04Amb, 'ru').whatIsVisible).toMatch(/Несколько ожидающих вызовов/i);
+  });
+
+  it('P1.1: deduplicates external candidates by scopeHash+dedupeKey and prefers paired over unpaired', () => {
+    const base: ExternalRunCandidate = {
+      id: 'c1',
+      agent: 'Claude Code',
+      toolName: 'mcp__pilot__run',
+      sessionHash: 'sh1',
+      scopeHash: 'ext-1',
+      hasParentCwd: true,
+      hasExplicitCwdOverride: false,
+      hasKnownParentBranch: true,
+      startedAt: 1_700_000_000_000,
+      completedAt: null,
+      fileSlot: 1,
+      callRef: 'L1',
+      resultRef: null,
+      outcome: 'unpaired_request',
+      dedupeKey: 'shared-dedupe',
+    };
+
+    const twoScopes = deduplicateExternalCandidates([
+      base,
+      { ...base, id: 'c2', scopeHash: 'ext-2', fileSlot: 2 },
+    ]);
+    expect(twoScopes).toHaveLength(2);
+    const emptyRep = analyze([]);
+    const twoScopesEval = evaluateReviewFindings(emptyRep, { externalCandidates: twoScopes });
+    expect(twoScopesEval.externalFindings).toHaveLength(2);
+
+    const sameScopeDup = deduplicateExternalCandidates([
+      base,
+      {
+        ...base,
+        id: 'c3',
+        outcome: 'queued',
+        resultRef: 'L2',
+      },
+    ]);
+    expect(sameScopeDup).toHaveLength(1);
+    expect(sameScopeDup[0]!.outcome).toBe('queued');
+    expect(sameScopeDup[0]!.resultRef).toBe('L2');
+  });
+
+  it('P1.2: avoids older/newer commit wording in different_commit_recorded EN/RU findings while keeping both evidence refs', () => {
+    const t = 1_700_000_000_000;
+    const rep = analyze([
+      makeEvent({ cmd: 'pytest', status: 'ok', gitBranch: 'main', gitCommit: 'aaa1111', startedAt: t }),
+      makeEvent({ cmd: 'git rev-parse HEAD', status: 'ok', output: 'bbb2222', gitBranch: 'main', gitCommit: 'bbb2222', startedAt: t + 2000 }),
+    ]);
+    const ev = evaluateReviewFindings(rep);
+    const r02 = ev.findings.find((f) => f.ruleId === 'LN-R02-commit-applicability')!;
+    expect(r02.reasonCode).toBe('different_commit_recorded');
+    expect(r02.evidenceRefs.map((r) => r.groupNumber)).toEqual([2, 1]);
+
+    const en = renderFindingText(r02, 'en');
+    const ru = renderFindingText(r02, 'ru');
+    for (const field of [en.title, en.whatIsVisible, en.whatIsUnknown, en.whatToCheck]) {
+      expect(field).not.toMatch(/\b(older|newer)\b/i);
+    }
+    for (const field of [ru.title, ru.whatIsVisible, ru.whatIsUnknown, ru.whatToCheck]) {
+      expect(field).not.toMatch(/стар|нов(?:ый|ого|ее)/i);
+    }
+    expect(en.title).toContain('different commit');
+    expect(en.whatIsUnknown).toContain('Commit ancestry');
+    expect(ru.title).toContain('другому коммиту');
+    expect(ru.whatIsUnknown).toContain('Родство коммитов');
+  });
+
+  it('P1.3: splits mixed external dispatch_error and queued receipts into separate LN-R05 findings', () => {
+    const t = 1_700_000_000_000;
+    const candidates: ExternalRunCandidate[] = [
+      {
+        id: 'e1',
+        agent: 'Claude Code',
+        toolName: 'mcp__pilot__run',
+        sessionHash: 's1',
+        scopeHash: 'sc1',
+        hasParentCwd: true,
+        hasExplicitCwdOverride: false,
+        hasKnownParentBranch: true,
+        startedAt: t,
+        completedAt: t + 100,
+        fileSlot: 1,
+        callRef: 'L1',
+        resultRef: 'L2',
+        outcome: 'dispatch_error',
+        dedupeKey: 'k1',
+      },
+      {
+        id: 'e2',
+        agent: 'Claude Code',
+        toolName: 'mcp__pilot__run',
+        sessionHash: 's1',
+        scopeHash: 'sc1',
+        hasParentCwd: true,
+        hasExplicitCwdOverride: false,
+        hasKnownParentBranch: true,
+        startedAt: t + 200,
+        completedAt: t + 300,
+        fileSlot: 1,
+        callRef: 'L3',
+        resultRef: 'L4',
+        outcome: 'queued',
+        dedupeKey: 'k2',
+      },
+    ];
+
+    const ev = evaluateReviewFindings(analyze([]), { externalCandidates: candidates });
+    expect(ev.externalCandidateCount).toBe(2);
+    expect(ev.externalDispatchErrorCount).toBe(1);
+    expect(ev.externalFindings).toHaveLength(2);
+
+    // observed dispatch error sorts before insufficient_data queued finding
+    const [errFinding, queuedFinding] = ev.externalFindings;
+    expect(errFinding!.status).toBe('observed');
+    expect(errFinding!.reasonCode).toBe('external_dispatch_error');
+    expect(errFinding!.missingDataCode).toBeNull();
+    expect(errFinding!.metrics.dispatchErrorCount).toBe(1);
+    expect(errFinding!.metrics.queuedCount).toBe(0);
+
+    expect(queuedFinding!.status).toBe('insufficient_data');
+    expect(queuedFinding!.reasonCode).toBe('external_job_queued_no_result');
+    expect(queuedFinding!.metrics.dispatchErrorCount).toBe(0);
+    expect(queuedFinding!.metrics.queuedCount).toBe(1);
+
+    const errEn = renderFindingText(errFinding!, 'en');
+    const errRu = renderFindingText(errFinding!, 'ru');
+    expect(errEn.whatIsVisible).toContain('did not enter execution');
+    expect(errEn.missingDataNote).toBeNull();
+    expect(errRu.whatIsVisible).toContain('не были переданы на выполнение');
+    expect(errRu.missingDataNote).toBeNull();
+
+    const qEn = renderFindingText(queuedFinding!, 'en');
+    const qRu = renderFindingText(queuedFinding!, 'ru');
+    expect(qEn.whatIsVisible).toContain('these recorded request(s) only');
+    expect(qRu.whatIsVisible).toContain('только для этих записанных запросов');
   });
 });

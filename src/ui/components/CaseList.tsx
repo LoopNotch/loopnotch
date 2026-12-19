@@ -14,6 +14,7 @@ import {
   formatRuns,
   formatSessions,
   getCaseSafeTitle,
+  isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
   type CaseFilterId,
   type DemoMode,
@@ -238,10 +239,12 @@ export function CaseList({
           <>
             {visibleGroups.map((group) => {
               const isSelected = group.key === selectedKey;
+              const isAmbiguousOrder = isAmbiguousOrderGroup(group);
               const isCrossBranch =
                 group.classification === 'cross_branch_unconfirmed';
               const isUnknownBranch = isUnconfirmedRecoveryBranch(group);
-              const isBranchWarning = isCrossBranch || isUnknownBranch;
+              const isWarningState =
+                isAmbiguousOrder || isCrossBranch || isUnknownBranch;
               const safeTitle = getCaseSafeTitle(
                 group,
                 customLabels[group.key] ?? '',
@@ -274,16 +277,18 @@ export function CaseList({
                   onClick={() => onSelectCase(group.key)}
                 >
                   <span
-                    className={`case-dot ${isBranchWarning ? 'unknown' : group.last.status}`}
+                    className={`case-dot ${isWarningState ? 'unknown' : group.last.status}`}
                     aria-label={
-                      isCrossBranch
-                        ? dict.classifications.cross_branch_unconfirmed
-                        : isUnknownBranch
-                          ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-                          : dict.statuses[group.last.status]
+                      isAmbiguousOrder
+                        ? dict.classifications.ambiguous_order
+                        : isCrossBranch
+                          ? dict.classifications.cross_branch_unconfirmed
+                          : isUnknownBranch
+                            ? dict.caseDetail.unknownBranchUnconfirmedVerdict
+                            : dict.statuses[group.last.status]
                     }
                   >
-                    {isBranchWarning ? (
+                    {isWarningState ? (
                       <WarningIcon size={16} />
                     ) : (
                       <StatusIcon status={group.last.status} size={16} />

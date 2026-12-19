@@ -3,6 +3,7 @@ import {
   renderFindingText,
   type FindingEvidenceRef,
   type FindingStatus,
+  type ReviewFinding,
   type TopNextAction,
 } from '../../core/findings';
 import type { CommandGroup, FileDiagnostic } from '../../core/types';
@@ -14,6 +15,8 @@ interface ReviewActionCardProps {
   action: TopNextAction;
   groups: readonly CommandGroup[];
   diagnostics: readonly FileDiagnostic[];
+  externalFindings?: readonly ReviewFinding[];
+  externalDispatchErrorCount?: number;
   isDemo: boolean;
   customLabels: Record<string, string>;
   locale: Locale;
@@ -37,6 +40,8 @@ export function ReviewActionCard({
   action,
   groups,
   diagnostics,
+  externalFindings = [],
+  externalDispatchErrorCount = 0,
   isDemo,
   customLabels,
   locale,
@@ -48,6 +53,7 @@ export function ReviewActionCard({
   if (
     action.kind === 'empty' &&
     action.externalCandidateCount === 0 &&
+    externalFindings.length === 0 &&
     !hasDiagnostics
   ) {
     return null;
@@ -67,25 +73,47 @@ export function ReviewActionCard({
       )
     : undefined;
 
-  const rendered = action.finding
-    ? renderFindingText(action.finding, locale, safeLabel)
+  const isExternalPrimary = action.finding?.ruleId === 'LN-R05-external-unconfirmed';
+  const primaryExternalFinding =
+    isExternalPrimary && externalFindings.length > 0
+      ? (externalFindings.find((f) => f.reasonCode === 'external_dispatch_error') ??
+        action.finding)
+      : action.finding;
+
+  const rendered = primaryExternalFinding
+    ? renderFindingText(primaryExternalFinding, locale, safeLabel)
     : null;
 
+  const remainingExternalFindings =
+    isExternalPrimary && externalFindings.length > 1
+      ? externalFindings.filter((f) => f.id !== primaryExternalFinding?.id)
+      : [];
+
+  const queuedExternalCount = Math.max(
+    0,
+    action.externalCandidateCount - externalDispatchErrorCount
+  );
+  const hasDispatchErrors = externalDispatchErrorCount > 0;
+  const hasQueuedExternal = queuedExternalCount > 0;
+
   const isExternalOnly =
-    action.kind === 'empty' && action.externalCandidateCount > 0;
+    action.kind === 'empty' &&
+    (action.externalCandidateCount > 0 || externalFindings.length > 0);
   const hasRecognizedNoCommands =
     action.kind === 'empty' &&
     action.externalCandidateCount === 0 &&
+    externalFindings.length === 0 &&
     diagnostics.some((d) => d.status === 'no_commands');
   const isUnreadableOnly =
     action.kind === 'empty' &&
     action.externalCandidateCount === 0 &&
+    externalFindings.length === 0 &&
     !hasRecognizedNoCommands &&
     diagnostics.length > 0;
 
   let badgeText = rendered?.statusLabel ?? '';
-  let badgeTone: 'warning' | 'neutral' | 'success' = action.finding
-    ? getFindingTone(action.finding.status)
+  let badgeTone: 'warning' | 'neutral' | 'success' = primaryExternalFinding
+    ? getFindingTone(primaryExternalFinding.status)
     : 'neutral';
   let titleText = rendered?.title ?? '';
   let summaryText = rendered?.whatToCheck ?? '';
@@ -104,10 +132,26 @@ export function ReviewActionCard({
     summaryText = dict.reviewAction.cleanBody;
   } else if (isExternalOnly) {
     badgeText =
-      locale === 'en' ? 'Insufficient data' : 'Недостаточно данных';
+      hasDispatchErrors && !hasQueuedExternal
+        ? locale === 'en'
+          ? 'Observed'
+          : 'Наблюдается в данных'
+        : locale === 'en'
+          ? 'Insufficient data'
+          : 'Недостаточно данных';
     badgeTone = 'warning';
-    titleText = dict.reviewAction.externalOnlyHeading;
-    summaryText = dict.reviewAction.externalOnlyBody;
+    titleText =
+      hasDispatchErrors && hasQueuedExternal
+        ? dict.reviewAction.externalMixedHeading
+        : hasDispatchErrors
+          ? dict.reviewAction.externalDispatchOnlyHeading
+          : dict.reviewAction.externalOnlyHeading;
+    summaryText =
+      hasDispatchErrors && hasQueuedExternal
+        ? dict.reviewAction.externalMixedBody
+        : hasDispatchErrors
+          ? dict.reviewAction.externalDispatchOnlyBody
+          : dict.reviewAction.externalOnlyBody;
   } else if (hasRecognizedNoCommands) {
     badgeText =
       locale === 'en' ? 'Not found in checked logs' : 'Не обнаружено в проверенных данных';
@@ -126,12 +170,13 @@ export function ReviewActionCard({
   const showDiagnosticsButton =
     !canJumpToGroup &&
     (action.externalCandidateCount > 0 ||
+      externalFindings.length > 0 ||
       hasRecognizedNoCommands ||
       isUnreadableOnly);
 
   const showSecondaryExternal =
     action.externalCandidateCount > 0 &&
-    action.finding?.ruleId !== 'LN-R05-external-unconfirmed' &&
+    !isExternalPrimary &&
     !isExternalOnly;
 
   return (
@@ -157,9 +202,15 @@ export function ReviewActionCard({
               {dict.reviewAction.openCountLabel}: {action.openCheckCount}
             </span>
           )}
-          {action.externalCandidateCount > 0 && (
+          {hasDispatchErrors && (
             <span className="review-action-count is-warning">
-              {dict.reviewAction.externalCountLabel}: {action.externalCandidateCount}
+              {dict.reviewAction.externalDispatchErrorCountLabel}:{' '}
+              {externalDispatchErrorCount}
+            </span>
+          )}
+          {hasQueuedExternal && (
+            <span className="review-action-count is-warning">
+              {dict.reviewAction.externalCountLabel}: {queuedExternalCount}
             </span>
           )}
         </div>
@@ -171,13 +222,42 @@ export function ReviewActionCard({
           <p className="review-action-note">{dict.reviewAction.ccusageTieBreakNote}</p>
         )}
 
+        {remainingExternalFindings.length > 0 && (
+          <ul className="review-action-extra-external">
+            {remainingExternalFindings.map((f) => {
+              const extra = renderFindingText(f, locale);
+              return (
+                <li key={f.id}>
+                  <span
+                    className={`status-badge is-compact tone-${getFindingTone(f.status)}`}
+                  >
+                    {extra.statusLabel}
+                  </span>
+                  <span>{extra.title}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
         {showSecondaryExternal && (
           <div className="review-action-secondary">
-            <span>
-              {dict.reviewAction.externalSecondaryPrefix}{' '}
-              <strong>{action.externalCandidateCount}</strong>{' '}
-              {dict.reviewAction.externalSecondarySuffix}
-            </span>
+            <div className="review-action-secondary-stack">
+              {hasDispatchErrors && (
+                <span>
+                  {dict.reviewAction.externalDispatchSecondaryPrefix}{' '}
+                  <strong>{externalDispatchErrorCount}</strong>{' '}
+                  {dict.reviewAction.externalDispatchSecondarySuffix}
+                </span>
+              )}
+              {hasQueuedExternal && (
+                <span>
+                  {dict.reviewAction.externalSecondaryPrefix}{' '}
+                  <strong>{queuedExternalCount}</strong>{' '}
+                  {dict.reviewAction.externalSecondarySuffix}
+                </span>
+              )}
+            </div>
             <button
               type="button"
               className="btn btn-ghost btn-sm"

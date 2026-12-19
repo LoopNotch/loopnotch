@@ -76,6 +76,7 @@ export const en: Dictionary = {
   classifications: {
     repeated_error: 'Repeated error',
     regressed_after_success: 'Error after success',
+    ambiguous_order: 'Order unconfirmed',
     cross_branch_unconfirmed: 'Passed on another branch (unconfirmed)',
     different_errors: 'Command repeated with different errors',
     single_error_repeat: 'Repeated with one error',
@@ -95,6 +96,7 @@ export const en: Dictionary = {
   handoffBadges: {
     repeated_error: 'Repeated error',
     regressed_after_success: 'Error after success',
+    ambiguous_order: 'Order unconfirmed',
     cross_branch_unconfirmed: 'Passed on different branch',
     different_errors: 'Different errors',
     recovered_after_error: 'Passed on re-run',
@@ -154,7 +156,8 @@ export const en: Dictionary = {
     descriptions: {
       needs_attention: 'The latest run failed or did not finish with a confirmed pass.',
       different_branch: 'This check last passed on a different Git branch than the latest known project state.',
-      different_commit: 'Branch matches, but the latest known commit differs from the commit of this check.',
+      different_commit:
+        'Branch matches, and a different commit SHA was recorded later in the logs than the commit of this check (commit ancestry is not checked).',
       same_branch_commit_unknown: 'This check ran on the same branch, but no commit hash was recorded.',
       matches_known_version:
         'Branch and commit match the latest known state (uncommitted working-tree changes cannot be ruled out).',
@@ -230,7 +233,7 @@ export const en: Dictionary = {
     verifiedCheckTitle: 'Last successful check',
     verifiedCheckBranchUnknown: 'Branch unknown — relevance unconfirmed',
     verifiedCheckDifferentBranch: 'Different branch — relevance unconfirmed',
-    verifiedCheckDifferentCommit: 'Older commit — relevance unconfirmed',
+    verifiedCheckDifferentCommit: 'Different commit — relevance unconfirmed',
     verifiedCheckRelevanceUnconfirmed: 'Relevance unconfirmed',
     verifiedCheckUnconfirmedNote:
       'The command exited 0, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
@@ -253,6 +256,8 @@ export const en: Dictionary = {
     multiClusterBanner:
       'Multiple distinct error clusters detected — runs within each group share identical output, but the groups differ from each other.',
     parallelBanner: 'Some runs of this command overlapped in time (parallel execution).',
+    ambiguousOrderBanner:
+      'Equal timestamps prevent confirming whether the passing run or the failing run finished later (different files, sessions, or missing order metadata). Neither recovery nor regression is proven — re-run the command to confirm the current state.',
     demoNextStepAuth:
       'Re-run `pytest tests/test_auth.py -q` on `feat/auth-refresh`: the passing Antigravity run happened on `main` and does not confirm a fix here.',
     demoNextStepImport:
@@ -442,22 +447,34 @@ export const en: Dictionary = {
     truncatedOutputsLabel: 'Truncated outputs:',
     externalUnconfirmedLabel: 'External without result:',
     externalUnconfirmedPill: 'External without result',
+    externalDispatchErrorLabel: 'External dispatch errors:',
+    externalDispatchErrorPill: 'Dispatch errors',
+    rawInFilesPrefix: 'raw in files:',
   },
   reviewAction: {
     eyebrow: 'First check to do',
     ariaLabel: 'Recommended first check',
     openCountLabel: 'open',
     externalCountLabel: 'external without result',
+    externalDispatchErrorCountLabel: 'dispatch error(s)',
     jumpToEvidence: 'Jump to evidence',
     inspectDiagnostics: 'Inspect diagnostics',
     ccusageTieBreakNote: 'Session spend (whole session, not one command) broke an equal-priority tie.',
     externalSecondaryPrefix: 'Also detected:',
     externalSecondarySuffix: 'external run request(s) without confirmed results (queued ≠ PASS).',
+    externalDispatchSecondaryPrefix: 'External dispatch error(s):',
+    externalDispatchSecondarySuffix: '(not dispatched to runner).',
     caveatHeading: 'No open failures found in checked logs — verify version applicability',
     cleanHeading: 'No open failures found in checked logs',
     cleanBody: 'Absence of warnings does not guarantee the entire project passes; uncommitted local changes remain outside logs.',
     externalOnlyHeading: 'No completed shell commands — external requests lack results',
     externalOnlyBody: 'Supported log format was recognized, but only external runner launch requests were recorded. Queued receipts do not prove PASS/FAIL or working directory.',
+    externalDispatchOnlyHeading: 'No completed shell commands — external dispatch failed',
+    externalDispatchOnlyBody:
+      'Supported log format was recognized, but only rejected external runner dispatch requests were recorded (is_error:true). No runner execution occurred.',
+    externalMixedHeading: 'No completed shell commands — dispatch error(s) and unconfirmed external request(s)',
+    externalMixedBody:
+      'Supported log format was recognized, with both rejected dispatch requests (is_error:true) and queued/unconfirmed external requests. Rejected calls were not dispatched; queued receipts do not prove PASS/FAIL or working directory.',
     noCommandsHeading: 'Format recognized — 0 supported shell commands found',
     noCommandsBody: 'No supported shell commands and no recognized external run requests were recorded in the selected files.',
     unreadableHeading: 'Could not read selected files',
@@ -470,11 +487,16 @@ export const en: Dictionary = {
     checkLabel: 'What to check',
     evidenceLabel: 'Evidence',
     jumpToRunPrefix: 'Run',
+    backToCasePrefix: 'Back to',
     rulesToggleLabel: 'Rule basis',
     conditionLabel: 'Condition',
     missingDataLabel: 'Missing data',
     noFindingsNote: 'No rule warnings triggered for this command in the checked logs.',
     externalNoticeTitle: 'External run requests detected (no confirmed result)',
+    externalDispatchErrorTitle: 'External dispatch errors',
+    externalQueuedNoticeTitle: 'Queued / unconfirmed external requests',
+    externalDispatchCountPrefix: 'dispatch error(s)',
+    externalQueuedCountPrefix: 'queued/unconfirmed',
   },
   dropOverlay: {
     ariaLabel: 'File upload',

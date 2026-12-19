@@ -3552,6 +3552,112 @@ a.pro-mailto-link {
   text-decoration: none;
 }
 
+/* Cross-group evidence return link */
+.back-to-case-row {
+  margin-bottom: 10px;
+}
+
+.back-to-case-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--accent-interactive);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.back-to-case-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent-interactive);
+}
+
+/* External findings list in empty CaseDetail (P1.3 / P1.1) */
+.empty-external-findings {
+  width: 100%;
+  max-width: 720px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.external-finding-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warning-border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.external-finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.external-finding-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.external-finding-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.external-finding-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Secondary external findings list inside ReviewActionCard */
+.review-action-extra-external {
+  margin: 2px 0 0;
+  padding: 8px 0 0 18px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.review-action-extra-external li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.review-action-secondary-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
 @media (max-width: 780px) {
   .review-action-card {
     flex-direction: column;

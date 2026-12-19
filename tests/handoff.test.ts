@@ -1014,4 +1014,92 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
     expect(enChecklist).toContain('branch unknown, relevance unconfirmed');
     expect(ruChecklist).toContain('ветка неизвестна, актуальность не подтверждена');
   });
+
+  it('P0.3/P1.2/P1.3: produces identical ambiguous-order handoffs, neutral commit wording, and split external notes', () => {
+    const t = Date.parse('2026-12-19T12:00:00Z');
+    const makePair = (passSid: string, failSid: string) => [
+      makeEvent({
+        agent: 'Codex',
+        sessionId: passSid,
+        callId: 'c-pass',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'ok',
+        output: 'ok',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+      makeEvent({
+        agent: 'Claude Code',
+        sessionId: failSid,
+        callId: 'c-fail',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'error',
+        output: 'boom',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+    ];
+
+    const rep1 = analyze(makePair('a-pass', 'z-fail'));
+    const rep2 = analyze(makePair('z-pass', 'a-fail'));
+    const sel1 = getDefaultSelection(rep1);
+    const sel2 = getDefaultSelection(rep2);
+
+    for (const locale of ['en', 'ru'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const c1 = buildCaseHandoff(rep1.groups[0]!, preset, { locale }).text;
+        const c2 = buildCaseHandoff(rep2.groups[0]!, preset, { locale }).text;
+        const r1 = buildReportHandoff(rep1, sel1, preset, { locale }).text;
+        const r2 = buildReportHandoff(rep2, sel2, preset, { locale }).text;
+        expect(c1).toBe(c2);
+        expect(r1).toBe(r2);
+        expect(c1).not.toContain('## Recent passing checks');
+        expect(c1).not.toContain('## Последние успешные проверки');
+        if (locale === 'en') {
+          expect(c1).toMatch(/equal timestamps/i);
+          expect(c1).not.toMatch(/recovered|regressed/i);
+        } else {
+          expect(c1).toMatch(/одинаков/i);
+          expect(c1).not.toMatch(/восстановлено|вернулась после/i);
+        }
+      }
+    }
+
+    // P1.2: no older/newer commit wording in EN or RU handoffs
+    const shaRep = analyze([
+      makeEvent({ cmd: 'pytest', status: 'ok', gitBranch: 'main', gitCommit: 'aaa1111', startedAt: t }),
+      makeEvent({ cmd: 'git rev-parse HEAD', status: 'ok', output: 'bbb2222', gitBranch: 'main', gitCommit: 'bbb2222', startedAt: t + 2000 }),
+      makeEvent({ cmd: 'npm run lint', status: 'error', output: 'lint fail', gitBranch: 'main', gitCommit: 'bbb2222', startedAt: t + 3000 }),
+    ]);
+    const shaSel = {
+      selectedProjectId: 1,
+      allowMixProjects: false,
+      selectedGroupKeys: shaRep.groups.map((g) => g.key),
+    };
+    const shaEn = buildReportHandoff(shaRep, shaSel, 'brief', { locale: 'en' }).text;
+    const shaRu = buildReportHandoff(shaRep, shaSel, 'brief', { locale: 'ru' }).text;
+    const shaCaseEn = buildCaseHandoff(shaRep.groups.find((g) => g.cmd === 'pytest')!, 'brief', { locale: 'en' }).text;
+    expect(shaEn).not.toMatch(/\b(older|newer)\b/i);
+    expect(shaCaseEn).toContain('different commit than recorded later in the logs on this branch');
+    expect(shaCaseEn).not.toMatch(/\b(older|newer)\b/i);
+    expect(shaRu).not.toMatch(/стар|нов(?:ый|ого|ее)/i);
+
+    // P1.3: externalCallsNote distinguishes dispatch errors from queued/unconfirmed requests
+    const mixedEn = buildCaseHandoff(rep1.groups[0]!, 'checklist', {
+      locale: 'en',
+      externalCandidateCount: 2,
+      externalDispatchErrorCount: 1,
+    }).text;
+    const mixedRu = buildCaseHandoff(rep1.groups[0]!, 'checklist', {
+      locale: 'ru',
+      externalCandidateCount: 2,
+      externalDispatchErrorCount: 1,
+    }).text;
+    expect(mixedEn).toContain('1 dispatch error (rejected, did not enter execution)');
+    expect(mixedEn).toContain('1 queued/unconfirmed request');
+    expect(mixedRu).toContain('1 ошибка отправки (отклонено, не передано на выполнение)');
+    expect(mixedRu).toContain('1 в очереди/без подтверждённого результата');
+  });
 });

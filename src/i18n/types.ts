@@ -191,6 +191,7 @@ export interface Dictionary {
     unknownErrorBranchBanner: string;
     multiClusterBanner: string;
     parallelBanner: string;
+    ambiguousOrderBanner: string;
     demoNextStepAuth: string;
     demoNextStepImport: string;
   };
@@ -325,22 +326,32 @@ export interface Dictionary {
     truncatedOutputsLabel: string;
     externalUnconfirmedLabel: string;
     externalUnconfirmedPill: string;
+    externalDispatchErrorLabel: string;
+    externalDispatchErrorPill: string;
+    rawInFilesPrefix: string;
   };
   reviewAction: {
     eyebrow: string;
     ariaLabel: string;
     openCountLabel: string;
     externalCountLabel: string;
+    externalDispatchErrorCountLabel: string;
     jumpToEvidence: string;
     inspectDiagnostics: string;
     ccusageTieBreakNote: string;
     externalSecondaryPrefix: string;
     externalSecondarySuffix: string;
+    externalDispatchSecondaryPrefix: string;
+    externalDispatchSecondarySuffix: string;
     caveatHeading: string;
     cleanHeading: string;
     cleanBody: string;
     externalOnlyHeading: string;
     externalOnlyBody: string;
+    externalDispatchOnlyHeading: string;
+    externalDispatchOnlyBody: string;
+    externalMixedHeading: string;
+    externalMixedBody: string;
     noCommandsHeading: string;
     noCommandsBody: string;
     unreadableHeading: string;
@@ -353,11 +364,16 @@ export interface Dictionary {
     checkLabel: string;
     evidenceLabel: string;
     jumpToRunPrefix: string;
+    backToCasePrefix: string;
     rulesToggleLabel: string;
     conditionLabel: string;
     missingDataLabel: string;
     noFindingsNote: string;
     externalNoticeTitle: string;
+    externalDispatchErrorTitle: string;
+    externalQueuedNoticeTitle: string;
+    externalDispatchCountPrefix: string;
+    externalQueuedCountPrefix: string;
   };
   dropOverlay: {
     ariaLabel: string;

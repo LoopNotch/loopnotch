@@ -40,6 +40,7 @@ export interface VerifiedCheckRef {
   successOnDifferentBranch?: boolean;
   recoveryBranchComparison?: BranchComparison | null;
   recoveryBranchMissingSide?: MissingBranchSide;
+  ambiguousOrder?: boolean;
 }
 
 export interface RunEvent {
@@ -67,6 +68,8 @@ export interface RunEvent {
   fileName: string;
   callRef: string;
   resultRef: string | null;
+  callOrder?: number;
+  resultOrder?: number | null;
   previousCheck?: VerifiedCheckRef | null;
   gitBranch?: string | null;
   gitCommit?: string | null;
@@ -115,6 +118,7 @@ export interface FileDiagnostic {
   skippedCalls: number;
   truncatedOutputs: number;
   unconfirmedExternalCalls: number;
+  externalDispatchErrors?: number;
   recognizedRecords?: number;
   duplicateFile: boolean;
   reasons: string[];
@@ -186,11 +190,13 @@ export interface CheckAssessment {
   recoveryBranchComparison: BranchComparison | null;
   recoveryBranchMissingSide: MissingBranchSide;
   uncommittedCaveat: boolean;
+  hasAmbiguousOrder?: boolean;
 }
 
 export type CaseClassification =
   | 'repeated_error'
   | 'regressed_after_success'
+  | 'ambiguous_order'
   | 'cross_branch_unconfirmed'
   | 'different_errors'
   | 'single_error_repeat'
@@ -242,6 +248,7 @@ export interface CommandGroup {
   isVerificationCheck: boolean;
   freshness: CheckFreshness | null;
   hasParallelRuns: boolean;
+  hasAmbiguousOrder: boolean;
   hasTruncatedError: boolean;
   hasEmptyError: boolean;
   hasTooLargeError: boolean;

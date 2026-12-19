@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseLogContent } from '../src/adapters';
 import { isOpenVerificationGroup } from '../src/ccusage/index';
-import { analyze, stripRawOutputsForUi } from '../src/core/analyze';
+import { analyze, isProvablyAfter, stripRawOutputsForUi } from '../src/core/analyze';
 import {
   applyGitStateTracking,
   isBranchInvalidatingEvent,
@@ -1320,5 +1320,141 @@ describe('analyze', () => {
     const codexTurnPytest = codexTurnReport.groups.find((g) => g.cmd === 'pytest -q')!;
     expect(codexTurnPytest.runs[1]!.gitBranch).toBe('feat/a');
     expect(codexTurnPytest.runs[1]!.gitCommit ?? null).toBeNull();
+  });
+
+  it('P0.3: detects ambiguous equal-timestamp cross-session order, proves single-session sequential order, and guards git conflicts', () => {
+    const t = Date.parse('2026-12-19T12:00:00Z');
+    const makeControlPair = (passSession: string, failSession: string) => [
+      makeEvent({
+        agent: 'Codex',
+        sessionId: passSession,
+        callId: 'c-pass',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'ok',
+        output: 'ok',
+        gitBranch: 'main',
+        gitCommit: '1111111',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+      makeEvent({
+        agent: 'Claude Code',
+        sessionId: failSession,
+        callId: 'c-fail',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'error',
+        output: 'FAILED',
+        gitBranch: 'feat/x',
+        gitCommit: '2222222',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+    ];
+
+    // control: pass session sorts before fail session; control2: fail session sorts before pass session
+    const control = analyze(makeControlPair('a-pass', 'z-fail'));
+    const control2 = analyze(makeControlPair('z-pass', 'a-fail'));
+
+    const g1 = control.groups[0]!;
+    const g2 = control2.groups[0]!;
+    expect(g1.hasAmbiguousOrder).toBe(true);
+    expect(g2.hasAmbiguousOrder).toBe(true);
+    expect(g1.classification).toBe('ambiguous_order');
+    expect(g2.classification).toBe('ambiguous_order');
+    expect(g1.priority).toBe(22);
+    expect(g2.priority).toBe(22);
+    expect(g1.last.status).toBe('error');
+    expect(g2.last.status).toBe('error');
+    expect(g1.recoveredAfterFailure).toBe(false);
+    expect(g1.regressedAfterSuccess).toBe(false);
+    expect(g1.successOnDifferentBranch).toBe(false);
+    expect(g1.passedOnDifferentBranch).toBe(false);
+    expect(g1.freshness).toBe('needs_attention');
+    expect(g2.freshness).toBe('needs_attention');
+    expect(g1.agents).toEqual(g2.agents);
+    expect(g1.agents).toEqual(['Claude Code', 'Codex']);
+    expect(isOpenVerificationGroup(g1)).toBe(true);
+    expect(isOpenVerificationGroup(g2)).toBe(true);
+
+    // Project summary fields invariant & git conflicts resolved to null
+    const p1 = control.projects[0]!;
+    const p2 = control2.projects[0]!;
+    expect(p1.unresolvedErrorCount).toBe(1);
+    expect(p2.unresolvedErrorCount).toBe(1);
+    expect(p1.checks[0]!.lastStatus).toBe('unknown');
+    expect(p1.checks[0]!.hasAmbiguousOrder).toBe(true);
+    expect(p1.lastVerifiedCheck?.ambiguousOrder).toBe(true);
+    expect(p1.latestGitBranch).toBeNull();
+    expect(p1.latestGitCommit).toBeNull();
+    expect(p2.latestGitBranch).toBeNull();
+    expect(p2.latestGitCommit).toBeNull();
+
+    // Proven single-session same-file sequential order resolves cleanly even with reversed callIds
+    const seqFail = makeEvent({
+      sessionId: 'same-sess',
+      fileHash: 'hash-abc',
+      callId: 'z-first',
+      cmd: 'pytest -q',
+      status: 'error',
+      output: 'err',
+      gitBranch: 'main',
+      startedAt: t,
+      completedAt: t,
+      callOrder: 1,
+      resultOrder: 2,
+    });
+    const seqPass = makeEvent({
+      sessionId: 'same-sess',
+      fileHash: 'hash-abc',
+      callId: 'a-second',
+      cmd: 'pytest -q',
+      status: 'ok',
+      output: 'ok',
+      gitBranch: 'main',
+      startedAt: t,
+      completedAt: t,
+      callOrder: 3,
+      resultOrder: 4,
+    });
+    expect(isProvablyAfter(seqPass, seqFail)).toBe(true);
+    expect(isProvablyAfter(seqFail, seqPass)).toBe(false);
+    const seqRep = analyze([seqPass, seqFail]);
+    expect(seqRep.groups[0]!.hasAmbiguousOrder).toBe(false);
+    expect(seqRep.groups[0]!.last.status).toBe('ok');
+    expect(seqRep.groups[0]!.recoveredAfterFailure).toBe(true);
+    expect(seqRep.groups[0]!.classification).toBe('recovered_after_error');
+
+    // Parallel single-session same-file calls with overlapping callOrder/resultOrder stay ambiguous
+    const parFail = makeEvent({
+      sessionId: 'same-sess',
+      fileHash: 'hash-par',
+      callId: 'c1',
+      cmd: 'pytest -q',
+      status: 'error',
+      output: 'err',
+      startedAt: t,
+      completedAt: t,
+      callOrder: 1,
+      resultOrder: 4,
+    });
+    const parPass = makeEvent({
+      sessionId: 'same-sess',
+      fileHash: 'hash-par',
+      callId: 'c2',
+      cmd: 'pytest -q',
+      status: 'ok',
+      output: 'ok',
+      startedAt: t,
+      completedAt: t,
+      callOrder: 2,
+      resultOrder: 3,
+    });
+    expect(isProvablyAfter(parPass, parFail)).toBe(false);
+    expect(isProvablyAfter(parFail, parPass)).toBe(false);
+    const parRep = analyze([parFail, parPass]);
+    expect(parRep.groups[0]!.hasAmbiguousOrder).toBe(true);
+    expect(parRep.groups[0]!.classification).toBe('ambiguous_order');
   });
 });

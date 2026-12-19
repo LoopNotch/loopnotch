@@ -29,6 +29,7 @@ function buildReasons(params: {
   skippedCalls: number;
   truncatedOutputs: number;
   unconfirmedExternalCalls: number;
+  externalDispatchErrors: number;
   isEmpty: boolean;
   locale: AdapterLocale;
 }): string[] {
@@ -39,6 +40,7 @@ function buildReasons(params: {
     skippedCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
+    externalDispatchErrors,
     isEmpty,
     locale,
   } = params;
@@ -57,11 +59,28 @@ function buildReasons(params: {
     );
   } else if (eventCount === 0) {
     if (unconfirmedExternalCalls > 0) {
-      reasons.push(
-        locale === 'en'
-          ? `Format recognized (${formats.join(', ')}): 0 supported shell commands found; detected ${unconfirmedExternalCalls} external run request(s) without confirmed results (queued receipt does not confirm test outcome or working directory).`
-          : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция о постановке в очередь не доказывает итог теста или рабочий каталог).`
-      );
+      if (externalDispatchErrors > 0) {
+        const otherExternal = unconfirmedExternalCalls - externalDispatchErrors;
+        if (otherExternal > 0) {
+          reasons.push(
+            locale === 'en'
+              ? `Format recognized (${formats.join(', ')}): 0 supported shell commands found; detected ${externalDispatchErrors} dispatch error(s) and ${otherExternal} queued/unconfirmed external run request(s) (neither confirms test outcome or working directory).`
+              : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; ошибок отправки внешних запросов запуска: ${externalDispatchErrors}, в очереди/без подтверждённого результата: ${otherExternal} (ни то ни другое не подтверждает итог теста или рабочий каталог).`
+          );
+        } else {
+          reasons.push(
+            locale === 'en'
+              ? `Format recognized (${formats.join(', ')}): 0 supported shell commands found; detected ${externalDispatchErrors} dispatch error(s) from external run request(s) (dispatch failure does not confirm test outcome or working directory).`
+              : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; ошибок отправки внешних запросов запуска: ${externalDispatchErrors} (ошибка отправки не подтверждает итог теста или рабочий каталог).`
+          );
+        }
+      } else {
+        reasons.push(
+          locale === 'en'
+            ? `Format recognized (${formats.join(', ')}): 0 supported shell commands found; detected ${unconfirmedExternalCalls} external run request(s) without confirmed results (queued receipt does not confirm test outcome or working directory).`
+            : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция о постановке в очередь не доказывает итог теста или рабочий каталог).`
+        );
+      }
     } else {
       reasons.push(
         locale === 'en'
@@ -70,11 +89,28 @@ function buildReasons(params: {
       );
     }
   } else if (unconfirmedExternalCalls > 0) {
-    reasons.push(
-      locale === 'en'
-        ? `External run requests without confirmed results: ${unconfirmedExternalCalls} (receipt or is_error:false confirms dispatch only, not completion, pass/fail, or working directory).`
-        : `Внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция или is_error:false подтверждает только постановку задачи, а не завершение, PASS/FAIL или рабочий каталог).`
-    );
+    if (externalDispatchErrors > 0) {
+      const otherExternal = unconfirmedExternalCalls - externalDispatchErrors;
+      if (otherExternal > 0) {
+        reasons.push(
+          locale === 'en'
+            ? `External run requests: ${externalDispatchErrors} dispatch error(s) and ${otherExternal} queued/unconfirmed request(s) (neither confirms completion, pass/fail, or working directory).`
+            : `Внешние запросы запуска: ошибок отправки — ${externalDispatchErrors}, в очереди/без подтверждённого результата — ${otherExternal} (ни то ни другое не подтверждает завершение, PASS/FAIL или рабочий каталог).`
+        );
+      } else {
+        reasons.push(
+          locale === 'en'
+            ? `External run requests: ${externalDispatchErrors} dispatch error(s) (dispatch failure does not confirm completion, pass/fail, or working directory).`
+            : `Внешние запросы запуска: ошибок отправки — ${externalDispatchErrors} (ошибка отправки не подтверждает завершение, PASS/FAIL или рабочий каталог).`
+        );
+      }
+    } else {
+      reasons.push(
+        locale === 'en'
+          ? `External run requests without confirmed results: ${unconfirmedExternalCalls} (receipt or is_error:false confirms dispatch only, not completion, pass/fail, or working directory).`
+          : `Внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция или is_error:false подтверждает только постановку задачи, а не завершение, PASS/FAIL или рабочий каталог).`
+      );
+    }
   }
 
   if (badLines > 0) {
@@ -167,6 +203,7 @@ export function parseLogContent(
       skippedCalls: 0,
       truncatedOutputs: 0,
       unconfirmedExternalCalls: 0,
+      externalDispatchErrors: 0,
       recognizedRecords: 0,
       duplicateFile: false,
       reasons: [
@@ -204,6 +241,7 @@ export function parseLogContent(
       skippedCalls: 0,
       truncatedOutputs: 0,
       unconfirmedExternalCalls: 0,
+      externalDispatchErrors: 0,
       recognizedRecords: 0,
       duplicateFile: false,
       reasons: [locale === 'en' ? 'File is empty.' : 'Файл пуст.'],
@@ -303,6 +341,9 @@ export function parseLogContent(
   }
 
   const unconfirmedExternalCalls = externalCandidates.length;
+  const externalDispatchErrors = externalCandidates.filter(
+    (c) => c.outcome === 'dispatch_error'
+  ).length;
   const formatLabel =
     formats.length > 0 ? formats.join(', ') : unrecognizedLabel;
   const status = classifyStatus({
@@ -320,6 +361,7 @@ export function parseLogContent(
     skippedCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
+    externalDispatchErrors,
     isEmpty: false,
     locale,
   });
@@ -337,6 +379,7 @@ export function parseLogContent(
     skippedCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
+    externalDispatchErrors,
     recognizedRecords,
     duplicateFile: false,
     reasons,

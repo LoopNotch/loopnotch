@@ -460,10 +460,13 @@ export function matchCcusageToReport(
 
 /**
  * Determines whether a command group represents an open or unconfirmed check
- * (failed, unknown, canceled, passed on a different branch, unconfirmed recovery branch,
- * or stale relative to a newer known branch/commit).
+ * (failed, unknown, canceled, ambiguous run order, passed on a different branch,
+ * unconfirmed recovery branch, or stale relative to a different known branch/commit).
  */
 export function isOpenVerificationGroup(group: CommandGroup): boolean {
+  if (group.hasAmbiguousOrder || group.classification === 'ambiguous_order') {
+    return true;
+  }
   if (group.last.status !== 'ok') {
     return true;
   }

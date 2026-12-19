@@ -12,6 +12,7 @@ import {
   buildWhyInReport,
   formatAgents,
   formatErrorClusters,
+  formatLogRef,
   formatRuns,
   formatSessions,
   formatTimeShort,
@@ -20,6 +21,7 @@ import {
   getFreshnessTone,
   getStatusTone,
   getVerifiedCheckDisplayState,
+  isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
 } from '../utils';
 import { CaseHandoffPanel } from './CaseHandoffPanel';
@@ -32,11 +34,16 @@ import { Timeline } from './Timeline';
 interface CaseDetailProps {
   group: CommandGroup | null;
   findings?: readonly ReviewFinding[];
+  externalFindings?: readonly ReviewFinding[];
   externalCandidateCount?: number;
+  externalDispatchErrorCount?: number;
   diagnostics?: readonly FileDiagnostic[];
   focusedRunIndex?: number | null;
   focusNonce?: number;
   onJumpToRun?: (runIndex: number) => void;
+  onJumpToEvidenceRef?: (ref: FindingEvidenceRef) => void;
+  returnFromJump?: { groupKey: string; groupNumber: number } | null;
+  onReturnFromJump?: () => void;
   hasAnyGroups: boolean;
   hasActiveCcusageWithoutLogs: boolean;
   isDemo: boolean;
@@ -83,11 +90,16 @@ function renderCodeLines(text: string, isDemo: boolean) {
 export function CaseDetail({
   group,
   findings = [],
+  externalFindings = [],
   externalCandidateCount = 0,
+  externalDispatchErrorCount = 0,
   diagnostics = [],
   focusedRunIndex = null,
   focusNonce = 0,
   onJumpToRun,
+  onJumpToEvidenceRef,
+  returnFromJump = null,
+  onReturnFromJump,
   hasAnyGroups,
   hasActiveCcusageWithoutLogs,
   isDemo,
@@ -114,14 +126,24 @@ export function CaseDetail({
       );
     }
 
+    const hasExternalAny = externalCandidateCount > 0 || externalFindings.length > 0;
+    const hasDispatchErrors = externalDispatchErrorCount > 0;
+    const hasQueuedOrOther = externalCandidateCount > externalDispatchErrorCount;
     const hasRecognizedNoCommands =
       !hasAnyGroups && diagnostics.some((d) => d.status === 'no_commands');
     const hasUnreadableOnly =
-      !hasAnyGroups && diagnostics.length > 0 && !hasRecognizedNoCommands && externalCandidateCount === 0;
+      !hasAnyGroups &&
+      diagnostics.length > 0 &&
+      !hasRecognizedNoCommands &&
+      !hasExternalAny;
     const emptyTitle = hasAnyGroups
       ? dict.caseDetail.emptyFilteredTitle
-      : externalCandidateCount > 0
-        ? dict.reviewAction.externalOnlyHeading
+      : hasExternalAny
+        ? hasDispatchErrors && hasQueuedOrOther
+          ? dict.reviewAction.externalMixedHeading
+          : hasDispatchErrors
+            ? dict.reviewAction.externalDispatchOnlyHeading
+            : dict.reviewAction.externalOnlyHeading
         : hasRecognizedNoCommands
           ? dict.reviewAction.noCommandsHeading
           : hasUnreadableOnly
@@ -129,8 +151,12 @@ export function CaseDetail({
             : dict.caseDetail.emptyNoDataTitle;
     const emptyBody = hasAnyGroups
       ? dict.caseDetail.emptyFilteredBody
-      : externalCandidateCount > 0
-        ? dict.reviewAction.externalOnlyBody
+      : hasExternalAny
+        ? hasDispatchErrors && hasQueuedOrOther
+          ? dict.reviewAction.externalMixedBody
+          : hasDispatchErrors
+            ? dict.reviewAction.externalDispatchOnlyBody
+            : dict.reviewAction.externalOnlyBody
         : hasRecognizedNoCommands
           ? dict.reviewAction.noCommandsBody
           : hasUnreadableOnly
@@ -142,6 +168,67 @@ export function CaseDetail({
         <div className="empty-detail-box">
           <h2>{emptyTitle}</h2>
           <p className="muted-text">{emptyBody}</p>
+          {!hasAnyGroups && externalFindings.length > 0 && (
+            <div className="empty-external-findings">
+              {externalFindings.map((f) => {
+                const text = renderFindingText(f, locale);
+                return (
+                  <section
+                    key={f.id}
+                    className="external-finding-card"
+                    aria-label={text.title}
+                  >
+                    <div className="external-finding-head">
+                      <h3 className="external-finding-title">{text.title}</h3>
+                      <span
+                        className={`status-badge is-compact ${
+                          f.status === 'not_found'
+                            ? 'tone-neutral'
+                            : 'tone-warning'
+                        }`}
+                      >
+                        <WarningIcon size={12} />
+                        <span>{text.statusLabel}</span>
+                      </span>
+                    </div>
+                    <dl className="evidence-grid">
+                      <div>
+                        <dt>{dict.caseEvidence.visibleLabel}</dt>
+                        <dd>{text.whatIsVisible}</dd>
+                      </div>
+                      <div>
+                        <dt>{dict.caseEvidence.unknownLabel}</dt>
+                        <dd>{text.whatIsUnknown}</dd>
+                      </div>
+                      <div>
+                        <dt>{dict.caseEvidence.checkLabel}</dt>
+                        <dd>{text.whatToCheck}</dd>
+                      </div>
+                    </dl>
+                    {f.evidenceRefs.length > 0 && (
+                      <div className="external-finding-refs">
+                        <span className="evidence-refs-label">
+                          {dict.caseEvidence.evidenceLabel}:
+                        </span>
+                        {f.evidenceRefs.map((ref, idx) => (
+                          <span
+                            key={`${ref.fileSlot}-${ref.callRef}-${idx}`}
+                            className="external-finding-ref-chip"
+                          >
+                            {dict.caseDetail.filePrefix} {ref.fileSlot} ·{' '}
+                            {formatLogRef(ref.callRef, locale)}
+                            {ref.resultRef
+                              ? ` → ${formatLogRef(ref.resultRef, locale)}`
+                              : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
+          )}
           {!hasAnyGroups && (
             <>
               <p className="muted-text small-note">{dict.app.heroSubtitle}</p>
@@ -218,23 +305,27 @@ export function CaseDetail({
             : null
     : null;
   const status = group.last.status;
+  const isAmbiguousOrder = isAmbiguousOrderGroup(group);
   const isCrossBranch = group.classification === 'cross_branch_unconfirmed';
   const hasUnknownBranch = isUnconfirmedRecoveryBranch(group);
   const hasBranchAmbiguity = isCrossBranch || hasUnknownBranch;
+  const hasWarningVerdict = isAmbiguousOrder || hasBranchAmbiguity;
   const showUnknownLastBranch =
     !group.last.gitBranch && (group.branches.length > 0 || hasUnknownBranch);
-  const verdictTone = hasBranchAmbiguity ? 'warning' : getStatusTone(status);
+  const verdictTone = hasWarningVerdict ? 'warning' : getStatusTone(status);
   const oneError =
     !hasMultiCluster &&
     errorRuns.length > 1 &&
     errorRuns[0]?.errorClusterId != null &&
     errorRuns.every((r) => r.errorClusterId === errorRuns[0]?.errorClusterId);
   const previews = oneError ? errorRuns.slice(-1) : errorRuns;
-  const verdict = hasUnknownBranch
-    ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-    : group.classification === 'single_run'
-      ? dict.statuses[status]
-      : dict.classifications[group.classification];
+  const verdict = isAmbiguousOrder
+    ? dict.classifications.ambiguous_order
+    : hasUnknownBranch
+      ? dict.caseDetail.unknownBranchUnconfirmedVerdict
+      : group.classification === 'single_run'
+        ? dict.statuses[status]
+        : dict.classifications[group.classification];
   const note = buildWhyInReport(group, locale, !(isDemo && oneError));
   const primaryFinding = findings[0] ?? null;
   const renderedPrimary = primaryFinding
@@ -247,10 +338,10 @@ export function CaseDetail({
       continue;
     }
     for (const ref of f.evidenceRefs) {
-      if (ref.kind !== 'run' || ref.groupNumber !== group.number || ref.runIndex === null) {
+      if (ref.kind !== 'run' || ref.groupNumber === null || ref.runIndex === null) {
         continue;
       }
-      const key = `${ref.runIndex}:${ref.fileSlot}:${ref.callRef}`;
+      const key = `${ref.groupNumber}:${ref.runIndex}:${ref.fileSlot}:${ref.callRef}`;
       if (seenRefKeys.has(key)) continue;
       seenRefKeys.add(key);
       evidenceRefs.push(ref);
@@ -282,11 +373,23 @@ export function CaseDetail({
       className="detail-pane"
       aria-live="polite"
     >
+      {returnFromJump && returnFromJump.groupKey !== group.key && onReturnFromJump && (
+        <div className="back-to-case-row">
+          <button
+            type="button"
+            className="back-to-case-btn"
+            onClick={onReturnFromJump}
+          >
+            ← {dict.caseEvidence.backToCasePrefix}{' '}
+            {dict.units.commandPrefix} {returnFromJump.groupNumber}
+          </button>
+        </div>
+      )}
       <header className="detail-header">
         <div className="title-line">
           <h1 className={isDemo ? 'is-mono' : ''}>{safeTitle}</h1>
           <span className={`verdict tone-${verdictTone}`}>
-            {hasBranchAmbiguity ? (
+            {hasWarningVerdict ? (
               <WarningIcon size={16} />
             ) : (
               <StatusIcon status={status} size={16} />
@@ -389,22 +492,35 @@ export function CaseDetail({
               <span className="evidence-refs-label">
                 {dict.caseEvidence.evidenceLabel}:
               </span>
-              {evidenceRefs.map((ref) => (
-                <button
-                  key={`${ref.runIndex}-${ref.fileSlot}-${ref.callRef}`}
-                  type="button"
-                  className="evidence-ref-btn"
-                  onClick={() => {
-                    if (ref.runIndex !== null && onJumpToRun) {
-                      onJumpToRun(ref.runIndex);
-                    }
-                  }}
-                >
-                  {dict.caseEvidence.jumpToRunPrefix} #{(ref.runIndex ?? 0) + 1} ·{' '}
-                  {dict.caseDetail.filePrefix} {ref.fileSlot} · {ref.callRef}
-                </button>
-              ))}
+              {evidenceRefs.map((ref) => {
+                const isSameGroup = ref.groupNumber === group.number;
+                const refLabel = `${dict.caseEvidence.jumpToRunPrefix} #${(ref.runIndex ?? 0) + 1} · ${dict.caseDetail.filePrefix} ${ref.fileSlot} · ${formatLogRef(ref.callRef, locale)}`;
+                return (
+                  <button
+                    key={`${ref.groupNumber}-${ref.runIndex}-${ref.fileSlot}-${ref.callRef}`}
+                    type="button"
+                    className="evidence-ref-btn"
+                    onClick={() => {
+                      if (onJumpToEvidenceRef) {
+                        onJumpToEvidenceRef(ref);
+                      } else if (ref.runIndex !== null && onJumpToRun) {
+                        onJumpToRun(ref.runIndex);
+                      }
+                    }}
+                  >
+                    {isSameGroup
+                      ? refLabel
+                      : `${dict.units.commandPrefix} ${ref.groupNumber} · ${refLabel}`}
+                  </button>
+                );
+              })}
             </div>
+          )}
+
+          {isAmbiguousOrder && (
+            <p className="case-evidence-inline-note">
+              {dict.caseDetail.ambiguousOrderBanner}
+            </p>
           )}
 
           {group.hasParallelRuns && (
@@ -455,6 +571,13 @@ export function CaseDetail({
             </details>
           )}
         </section>
+      )}
+
+      {!renderedPrimary && isAmbiguousOrder && (
+        <div className="inline-alert tone-warning case-banner" role="status">
+          <WarningIcon size={16} />
+          <span>{dict.caseDetail.ambiguousOrderBanner}</span>
+        </div>
       )}
 
       {!renderedPrimary && group.hasParallelRuns && (
@@ -511,7 +634,8 @@ export function CaseDetail({
                     {cluster.count}× ·{' '}
                     {formatSessions(cluster.sessionCount, dict, locale)} ·{' '}
                     {cluster.agents.join(', ')} · {dict.caseDetail.filePrefix}{' '}
-                    {cluster.sampleFileSlot} · {cluster.sampleCallRef}
+                    {cluster.sampleFileSlot} ·{' '}
+                    {formatLogRef(cluster.sampleCallRef, locale)}
                     {isDemo && cluster.branches.length > 0
                       ? ` · ${cluster.branches.join(', ')}`
                       : ''}
@@ -555,7 +679,7 @@ export function CaseDetail({
                   {(!isDemo || previews.length > 1) && (
                     <div className="terminal-note">
                       {r.agent} · {dict.caseDetail.filePrefix} {r.fileSlot} ·{' '}
-                      {r.callRef}
+                      {formatLogRef(r.callRef, locale)}
                       {r.outputTruncated || r.outputTooLarge
                         ? ` · ${dict.caseDetail.outputTruncated}`
                         : ''}
@@ -592,6 +716,7 @@ export function CaseDetail({
         isDemo={isDemo}
         group={group}
         externalCandidateCount={externalCandidateCount}
+        externalDispatchErrorCount={externalDispatchErrorCount}
         draftStore={draftStore}
         taskGoal={taskGoal}
         onTaskGoalChange={onTaskGoalChange}
@@ -633,7 +758,7 @@ export function CaseDetail({
             <p>
               <AgentGlyph agent={verifiedCheck.agent} /> {verifiedCheck.agent} ·{' '}
               {dict.caseDetail.filePrefix} {verifiedCheck.fileSlot} ·{' '}
-              {verifiedCheck.callRef}
+              {formatLogRef(verifiedCheck.callRef, locale)}
               {isDemo && verifiedCheck.gitBranch ? (
                 <>
                   {' · '}

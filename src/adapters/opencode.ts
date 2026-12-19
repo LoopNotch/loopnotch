@@ -5,8 +5,21 @@ import {
   normalizeErrorOutput,
   parseTimestamp,
 } from '../core/normalize';
-import type { RunEvent, RunStatus, SessionIdSource, StatusReason } from '../core/types';
-import type { AdapterStreamResult } from './codex';
+import type {
+  ExternalRunCandidate,
+  ExternalRunOutcome,
+  RunEvent,
+  RunStatus,
+  SessionIdSource,
+  StatusReason,
+} from '../core/types';
+import {
+  OBSERVED_EXTERNAL_RUN_TOOLS,
+  buildExternalCandidate,
+  computeExternalDedupeKey,
+  extractExternalCommandJson,
+  type AdapterStreamResult,
+} from './codex';
 
 export interface OpenCodeRoot extends Record<string, unknown> {
   info: Record<string, unknown>;
@@ -197,6 +210,9 @@ export function parseOpenCodeRoot(
   fileHash: string
 ): AdapterStreamResult {
   const events: RunEvent[] = [];
+  const externalCandidates: ExternalRunCandidate[] = [];
+  const seenExternalKeys = new Set<string>();
+  const gitByDir = new Map<string, ExtractedGit>();
   let skippedCalls = 0;
   let truncatedOutputs = 0;
   let recognizedRecords = 0;
@@ -207,8 +223,12 @@ export function parseOpenCodeRoot(
   const rawSid = explicitSid ?? fileHash;
   const sessionId = `OpenCode/${rawSid}`;
   const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
-  let currentDir = extractDirectory(info);
+  const rootDir = extractDirectory(info);
+  let currentDir = rootDir;
   const rootGit = extractGit(info.git);
+  if (rootGit.branch !== null || rootGit.commit !== null) {
+    gitByDir.set(rootDir, rootGit);
+  }
 
   const pushEvent = (params: {
     callId: string;
@@ -223,6 +243,7 @@ export function parseOpenCodeRoot(
     outputTruncated: boolean;
     model: string | null;
     ref: string;
+    msgOrder: number;
     git: ExtractedGit;
   }) => {
     const output = normalizeErrorOutput(params.rawOutput);
@@ -252,13 +273,16 @@ export function parseOpenCodeRoot(
       fileName,
       callRef: params.ref,
       resultRef: isRunning ? null : params.ref,
+      callOrder: params.msgOrder,
+      resultOrder: isRunning ? null : params.msgOrder,
     };
-    const gitBranch = params.git.branch ?? rootGit.branch;
+    const dirGit = gitByDir.get(params.cwd) ?? { branch: null, commit: null };
+    const gitBranch = params.git.branch ?? dirGit.branch;
     const gitCommit =
       params.git.commit ??
-      (params.git.branch && rootGit.branch && params.git.branch !== rootGit.branch
+      (params.git.branch && dirGit.branch && params.git.branch !== dirGit.branch
         ? null
-        : rootGit.commit);
+        : dirGit.commit);
     if (gitBranch !== null) {
       ev.gitBranch = gitBranch;
     }
@@ -286,17 +310,9 @@ export function parseOpenCodeRoot(
         : typeof part.tool === 'string'
           ? part.tool
           : '';
-    if (toolName !== 'bash' && toolName !== 'shell') return;
 
     const state = isRecord(part.state) ? part.state : {};
-    if (state.status === 'streaming') {
-      skippedCalls++;
-      return;
-    }
-
     const input = isRecord(state.input) ? state.input : {};
-    const cmd = typeof input.command === 'string' ? input.command.trim() : '';
-
     const partTime = isRecord(part.time)
       ? part.time
       : isRecord(state.time)
@@ -305,19 +321,8 @@ export function parseOpenCodeRoot(
     const startedAt = parseTimestamp(
       partTime?.ran ?? partTime?.start ?? partTime?.created ?? msgCreated
     );
-
-    if (!cmd || !Number.isFinite(startedAt)) {
-      skippedCalls++;
-      return;
-    }
-
     const completedTs = parseTimestamp(partTime?.completed ?? partTime?.end);
     const completedAt = Number.isFinite(completedTs) ? completedTs : null;
-    const cwd =
-      typeof input.workdir === 'string' && input.workdir.trim()
-        ? input.workdir.trim()
-        : currentDir;
-
     const metadata = isRecord(state.metadata) ? state.metadata : null;
     const structured = isRecord(state.structured) ? state.structured : null;
     const outputObj = isRecord(state.output) ? state.output : null;
@@ -327,10 +332,109 @@ export function parseOpenCodeRoot(
       structured?.exit ??
       structured?.exitCode ??
       outputObj?.exitCode;
-
-    const outcome = resolveToolStateOutcome(state, exit, metadata);
     const hasStructuredExit = typeof exit === 'number' && Number.isInteger(exit);
     const contentText = extractV2StateContent(state.content, hasStructuredExit);
+    const callId =
+      typeof part.callID === 'string' && part.callID.trim()
+        ? part.callID.trim()
+        : typeof part.id === 'string' && part.id.trim()
+          ? part.id.trim()
+          : `msg${msgIndex + 1}-part${partIndex + 1}`;
+    const ref = `Сообщение ${msgIndex + 1} · часть ${partIndex + 1}`;
+
+    if (OBSERVED_EXTERNAL_RUN_TOOLS.has(toolName)) {
+      const commandJson = extractExternalCommandJson(input);
+      if (!commandJson || !Number.isFinite(startedAt)) {
+        return;
+      }
+      const parentCwd = currentDir;
+      const inputCwd =
+        typeof input.cwd === 'string' && input.cwd.trim()
+          ? input.cwd.trim()
+          : typeof input.workdir === 'string' && input.workdir.trim()
+            ? input.workdir.trim()
+            : '';
+      const hasExplicitCwdOverride = inputCwd.length > 0;
+      const dirGit = gitByDir.get(parentCwd);
+      const hasKnownParentBranch =
+        (msgGit.branch ?? dirGit?.branch ?? null) !== null;
+      const dedupeKey = computeExternalDedupeKey({
+        agent: 'OpenCode',
+        sessionId: rawSid,
+        cwd: parentCwd,
+        callId,
+        startedAt,
+        toolName,
+        commandJson,
+        inputCwd,
+      });
+      if (seenExternalKeys.has(dedupeKey)) {
+        return;
+      }
+      seenExternalKeys.add(dedupeKey);
+
+      const errInfo = extractErrorInfo(state.error);
+      const rawText = normalizeErrorOutput(
+        contentText.length > 0
+          ? contentText
+          : errInfo.message.length > 0
+            ? errInfo.message
+            : outputObj && typeof outputObj.output === 'string'
+              ? outputObj.output
+              : typeof state.output === 'string'
+                ? state.output
+                : ''
+      );
+      let outcome: ExternalRunOutcome;
+      if (state.status === 'error') {
+        outcome = 'dispatch_error';
+      } else if (/\bqueued\b/i.test(rawText)) {
+        outcome = 'queued';
+      } else if (state.status === 'completed') {
+        outcome = 'accepted_no_result';
+      } else {
+        outcome = 'unpaired_request';
+      }
+      externalCandidates.push(
+        buildExternalCandidate({
+          agent: 'OpenCode',
+          toolName,
+          sessionId: rawSid,
+          cwd: parentCwd,
+          hasExplicitCwdOverride,
+          hasKnownParentBranch,
+          startedAt,
+          callRef: ref,
+          dedupeKey,
+          slot,
+          outcome,
+          completedAt: outcome === 'unpaired_request' ? null : completedAt,
+          resultRef: outcome === 'unpaired_request' ? null : ref,
+        })
+      );
+      return;
+    }
+
+    if (toolName !== 'bash' && toolName !== 'shell') return;
+
+    if (state.status === 'streaming') {
+      skippedCalls++;
+      return;
+    }
+
+    const cmd = typeof input.command === 'string' ? input.command.trim() : '';
+
+    if (!cmd || !Number.isFinite(startedAt)) {
+      skippedCalls++;
+      return;
+    }
+
+    const cwd =
+      typeof input.workdir === 'string' && input.workdir.trim()
+        ? input.workdir.trim()
+        : currentDir;
+
+    const outcome = resolveToolStateOutcome(state, exit, metadata);
 
     const rawOutput =
       contentText.length > 0
@@ -342,13 +446,6 @@ export function parseOpenCodeRoot(
             : typeof state.output === 'string'
               ? state.output
               : '';
-
-    const callId =
-      typeof part.callID === 'string' && part.callID.trim()
-        ? part.callID.trim()
-        : typeof part.id === 'string' && part.id.trim()
-          ? part.id.trim()
-          : `msg${msgIndex + 1}-part${partIndex + 1}`;
 
     pushEvent({
       callId,
@@ -362,7 +459,8 @@ export function parseOpenCodeRoot(
       rawOutput,
       outputTruncated: Boolean(metadata?.truncated),
       model,
-      ref: `Сообщение ${msgIndex + 1} · часть ${partIndex + 1}`,
+      ref,
+      msgOrder: msgIndex + 1,
       git: msgGit,
     });
   };
@@ -375,7 +473,13 @@ export function parseOpenCodeRoot(
     // V2 location switch updates active working directory for subsequent messages
     if (msg.type === 'location-switched') {
       const switchedDir = extractDirectory(msg);
-      if (switchedDir) currentDir = switchedDir;
+      if (switchedDir) {
+        currentDir = switchedDir;
+        const switchedGit = extractGit(msg.git);
+        if (switchedGit.branch !== null || switchedGit.commit !== null) {
+          gitByDir.set(switchedDir, switchedGit);
+        }
+      }
       continue;
     }
 
@@ -442,6 +546,7 @@ export function parseOpenCodeRoot(
         outputTruncated: Boolean(outputObj?.truncated),
         model: null,
         ref: `Сообщение ${j + 1}`,
+        msgOrder: j + 1,
         git: extractGit(msg.git),
       });
       continue;
@@ -481,7 +586,7 @@ export function parseOpenCodeRoot(
     events,
     skippedCalls,
     truncatedOutputs,
-    externalCandidates: [],
+    externalCandidates,
     recognizedRecords,
   };
 }

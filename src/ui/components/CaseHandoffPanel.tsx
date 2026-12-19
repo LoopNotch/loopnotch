@@ -15,6 +15,7 @@ interface CaseHandoffPanelProps {
   isDemo: boolean;
   group: CommandGroup;
   externalCandidateCount?: number;
+  externalDispatchErrorCount?: number;
   draftStore: DraftStore;
   taskGoal: string;
   onTaskGoalChange: (goal: string) => void;
@@ -29,6 +30,7 @@ export function CaseHandoffPanel({
   isDemo,
   group,
   externalCandidateCount = 0,
+  externalDispatchErrorCount = 0,
   draftStore,
   taskGoal,
   onTaskGoalChange,
@@ -52,6 +54,7 @@ export function CaseHandoffPanel({
         customLabel,
         locale,
         externalCandidateCount,
+        externalDispatchErrorCount,
       })
     : null;
 

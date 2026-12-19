@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { CcusageMatchSummary, CcusageSortMode } from '../ccusage/types';
 import type { Locale } from '../i18n/index';
+import { isProvablyAfter } from './analyze';
 import { fnv1aHash } from './normalize';
 import type {
   AnalysisReport,
@@ -81,6 +82,7 @@ export interface ReviewEvaluation {
   openGroupNumbers: number[];
   singleRunOpenCount: number;
   externalCandidateCount: number;
+  externalDispatchErrorCount: number;
   deduplicatedExternalCandidates: ExternalRunCandidate[];
 }
 
@@ -228,17 +230,16 @@ function findUnconfirmedFailingBranches(
     }
     if (lastErrIdx < 0) continue;
 
-    let hasSubsequentPassOnB = false;
-    for (let i = lastErrIdx + 1; i < ordered.length; i++) {
-      const r = ordered[i]!.run;
-      if (r.status === 'ok' && normBranch(r.gitBranch) === b) {
-        hasSubsequentPassOnB = true;
-        break;
-      }
-    }
+    const lastErr = ordered[lastErrIdx]!;
+    const hasSubsequentPassOnB = ordered.some(
+      (item) =>
+        item.run.status === 'ok' &&
+        normBranch(item.run.gitBranch) === b &&
+        isProvablyAfter(item.run, lastErr.run)
+    );
 
     if (!hasSubsequentPassOnB) {
-      unconfirmed.push({ branch: b, lastErr: ordered[lastErrIdx]! });
+      unconfirmed.push({ branch: b, lastErr });
     }
   }
 
@@ -278,6 +279,34 @@ function findLatestCommitReference(
   return best ? best.ref : null;
 }
 
+const FINDING_STATUS_ORDER: Record<FindingStatus, number> = {
+  observed: 0,
+  insufficient_data: 1,
+  not_found: 2,
+};
+
+const EVIDENCE_ROLE_ORDER: Record<FindingEvidenceRef['role'], number> = {
+  failure: 0,
+  unconfirmed_run: 1,
+  canceled_run: 2,
+  pass: 3,
+  commit_reference: 4,
+  external_request: 5,
+};
+
+function statusToEvidenceRole(status: RunEvent['status']): FindingEvidenceRef['role'] {
+  switch (status) {
+    case 'error':
+      return 'failure';
+    case 'unknown':
+      return 'unconfirmed_run';
+    case 'canceled':
+      return 'canceled_run';
+    case 'ok':
+      return 'pass';
+  }
+}
+
 function compareFindings(a: ReviewFinding, b: ReviewFinding): number {
   if (a.tier !== b.tier) return a.tier - b.tier;
   if (a.groupNumber !== null && b.groupNumber !== null && a.groupNumber !== b.groupNumber) {
@@ -286,6 +315,8 @@ function compareFindings(a: ReviewFinding, b: ReviewFinding): number {
   if (a.groupNumber !== b.groupNumber) {
     return a.groupNumber !== null ? -1 : 1;
   }
+  const statusDiff = FINDING_STATUS_ORDER[a.status] - FINDING_STATUS_ORDER[b.status];
+  if (statusDiff !== 0) return statusDiff;
   return a.id.localeCompare(b.id);
 }
 
@@ -296,17 +327,27 @@ function compareFindings(a: ReviewFinding, b: ReviewFinding): number {
 export function deduplicateExternalCandidates(
   candidates: readonly ExternalRunCandidate[]
 ): ExternalRunCandidate[] {
-  const seen = new Set<string>();
-  const unique: ExternalRunCandidate[] = [];
+  const byKey = new Map<string, ExternalRunCandidate>();
   for (const c of candidates) {
-    if (seen.has(c.dedupeKey)) {
+    const compositeKey = `${c.scopeHash}\0${c.dedupeKey}`;
+    const existing = byKey.get(compositeKey);
+    if (!existing) {
+      byKey.set(compositeKey, c);
       continue;
     }
-    seen.add(c.dedupeKey);
-    unique.push(c);
+    const existingUnpaired =
+      existing.outcome === 'unpaired_request' || existing.resultRef === null;
+    const candidatePaired =
+      c.outcome !== 'unpaired_request' && c.resultRef !== null;
+    if (existingUnpaired && candidatePaired) {
+      byKey.set(compositeKey, c);
+    }
   }
+  const unique = Array.from(byKey.values());
   unique.sort((a, b) => {
     if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+    const scopeDiff = a.scopeHash.localeCompare(b.scopeHash);
+    if (scopeDiff !== 0) return scopeDiff;
     const keyDiff = a.dedupeKey.localeCompare(b.dedupeKey);
     if (keyDiff !== 0) return keyDiff;
     const refDiff = a.callRef.localeCompare(b.callRef);
@@ -353,7 +394,7 @@ export function evaluateReviewFindings(
     };
 
     // LN-R01: Branch-scoped verification (FAIL A -> PASS B / unknown branch / multiple failing branches)
-    if (group.failCount > 0 && lastRun.status === 'ok') {
+    if (!group.hasAmbiguousOrder && group.failCount > 0 && lastRun.status === 'ok') {
       const unconfirmedBranches = findUnconfirmedFailingBranches(ordered);
       if (group.successOnDifferentBranch) {
         const refs: FindingEvidenceRef[] = unconfirmedBranches.map((ub) =>
@@ -480,7 +521,12 @@ export function evaluateReviewFindings(
     }
 
     // LN-R02: Commit / version applicability for passing verification checks
-    if (group.isVerificationCheck && lastRun.status === 'ok' && group.freshness !== null) {
+    if (
+      !group.hasAmbiguousOrder &&
+      group.isVerificationCheck &&
+      lastRun.status === 'ok' &&
+      group.freshness !== null
+    ) {
       const project = projectById.get(group.projectId);
       const passRef = makeRunRef(group.number, lastRunIndex, lastRun, 'pass');
 
@@ -589,6 +635,7 @@ export function evaluateReviewFindings(
     // LN-R03: Repeated comparable failure
     if (group.failCount >= 2 || (group.failCount >= 1 && (group.canceledCount > 0 || group.unknownCount > 0))) {
       const recoveredCleanly =
+        !group.hasAmbiguousOrder &&
         lastRun.status === 'ok' &&
         !group.successOnDifferentBranch &&
         !isUnknownRecoveryBranch(group);
@@ -715,7 +762,58 @@ export function evaluateReviewFindings(
     }
 
     // LN-R04: Unconfirmed / failing / canceled latest outcome (including single-run FAIL!)
-    if (lastRun.status === 'error') {
+    if (group.hasAmbiguousOrder) {
+      const frontierEntries = group.runs
+        .map((run, runIndex) => ({ run, runIndex }))
+        .filter(
+          (entry) =>
+            !group.runs.some((other) => other !== entry.run && isProvablyAfter(other, entry.run))
+        )
+        .sort((a, b) => {
+          const roleDiff =
+            EVIDENCE_ROLE_ORDER[statusToEvidenceRole(a.run.status)] -
+            EVIDENCE_ROLE_ORDER[statusToEvidenceRole(b.run.status)];
+          if (roleDiff !== 0) return roleDiff;
+          const aOut = outcomeTime(a.run);
+          const bOut = outcomeTime(b.run);
+          if (aOut !== bOut) return aOut - bOut;
+          if (a.run.startedAt !== b.run.startedAt) return a.run.startedAt - b.run.startedAt;
+          const sidDiff = a.run.sessionId.localeCompare(b.run.sessionId);
+          if (sidDiff !== 0) return sidDiff;
+          const hashDiff = (a.run.fileHash ?? '').localeCompare(b.run.fileHash ?? '');
+          if (hashDiff !== 0) return hashDiff;
+          const callDiff = a.run.callId.localeCompare(b.run.callId);
+          if (callDiff !== 0) return callDiff;
+          const refDiff = a.run.callRef.localeCompare(b.run.callRef);
+          if (refDiff !== 0) return refDiff;
+          if (a.run.fileSlot !== b.run.fileSlot) return a.run.fileSlot - b.run.fileSlot;
+          return a.runIndex - b.runIndex;
+        });
+
+      const evidenceRefs = frontierEntries.map((entry) =>
+        makeRunRef(group.number, entry.runIndex, entry.run, statusToEvidenceRole(entry.run.status))
+      );
+
+      addGroupFinding(
+        makeFinding({
+          ruleId: 'LN-R04-unconfirmed-outcome',
+          caseId,
+          projectId: group.projectId,
+          groupNumber: group.number,
+          status: 'insufficient_data',
+          tier: group.isVerificationCheck ? 10 : 30,
+          isOpen: true,
+          conditionCode: 'latest_outcome_not_confirmed_pass',
+          reasonCode: 'ambiguous_run_order',
+          missingDataCode: 'unconfirmed_chronological_order',
+          nextActionCode: 'rerun_to_confirm_outcome',
+          evidenceRefs,
+          metrics: {
+            failCount: group.failCount,
+          },
+        })
+      );
+    } else if (lastRun.status === 'error') {
       addGroupFinding(
         makeFinding({
           ruleId: 'LN-R04-unconfirmed-outcome',
@@ -748,11 +846,15 @@ export function evaluateReviewFindings(
           reasonCode:
             lastRun.statusReason === 'background_running'
               ? 'background_task_unfinished'
-              : 'missing_exit_status',
+              : lastRun.statusReason === 'ambiguous'
+                ? 'ambiguous_tool_result'
+                : 'missing_exit_status',
           missingDataCode:
             lastRun.statusReason === 'background_running'
               ? 'missing_background_completion'
-              : 'missing_exit_status',
+              : lastRun.statusReason === 'ambiguous'
+                ? 'ambiguous_tool_result'
+                : 'missing_exit_status',
           nextActionCode: 'check_actual_run_outcome',
           evidenceRefs: [makeRunRef(group.number, lastRunIndex, lastRun, 'unconfirmed_run')],
         })
@@ -811,71 +913,117 @@ export function evaluateReviewFindings(
   for (const bucket of externalBuckets.values()) {
     const first = bucket[0]!;
     const projectId = projectIdByScopeHash.get(first.scopeHash) ?? null;
-    const caseId = `scope-${first.scopeHash}:external-${first.toolName}`;
-    let queuedCount = 0;
-    let acceptedCount = 0;
-    let dispatchErrorCount = 0;
-    let unpairedCount = 0;
-    let noResultCount = 0;
-    let hasExplicitCwdOverride = false;
-    let hasKnownParentBranch = false;
+    const dispatchErrors = bucket.filter((c) => c.outcome === 'dispatch_error');
+    const unconfirmed = bucket.filter((c) => c.outcome !== 'dispatch_error');
 
-    const refs: FindingEvidenceRef[] = bucket.map((c) => {
-      if (c.outcome === 'queued') queuedCount++;
-      else if (c.outcome === 'accepted_no_result') acceptedCount++;
-      else if (c.outcome === 'dispatch_error') dispatchErrorCount++;
-      else if (c.outcome === 'unpaired_request') unpairedCount++;
-      else noResultCount++;
-
-      if (c.hasExplicitCwdOverride) hasExplicitCwdOverride = true;
-      if (c.hasKnownParentBranch) hasKnownParentBranch = true;
-
-      return {
-        kind: 'external_candidate',
+    if (dispatchErrors.length > 0) {
+      let hasExplicitCwdOverride = false;
+      let hasKnownParentBranch = false;
+      const refs: FindingEvidenceRef[] = dispatchErrors.map((c) => {
+        if (c.hasExplicitCwdOverride) hasExplicitCwdOverride = true;
+        if (c.hasKnownParentBranch) hasKnownParentBranch = true;
+        return {
+          kind: 'external_candidate',
+          groupNumber: null,
+          runIndex: null,
+          fileSlot: c.fileSlot,
+          callRef: c.callRef,
+          resultRef: c.resultRef,
+          role: 'external_request',
+          startedAt: c.startedAt,
+        };
+      });
+      const finding = makeFinding({
+        ruleId: 'LN-R05-external-unconfirmed',
+        caseId: `scope-${first.scopeHash}:external-${first.toolName}:dispatch-error`,
+        projectId,
         groupNumber: null,
-        runIndex: null,
-        fileSlot: c.fileSlot,
-        callRef: c.callRef,
-        resultRef: c.resultRef,
-        role: 'external_request',
-        startedAt: c.startedAt,
-      };
-    });
+        status: 'observed',
+        tier: 35,
+        isOpen: true,
+        conditionCode: 'external_dispatch_failed',
+        reasonCode: 'external_dispatch_error',
+        missingDataCode: null,
+        nextActionCode: 'inspect_external_dispatch_error',
+        evidenceRefs: refs,
+        metrics: {
+          externalCandidateCount: dispatchErrors.length,
+          toolName: first.toolName,
+          hasExplicitCwdOverride,
+          hasKnownParentBranch,
+          queuedCount: 0,
+          acceptedCount: 0,
+          dispatchErrorCount: dispatchErrors.length,
+          unpairedCount: 0,
+          noResultCount: 0,
+        },
+      });
+      externalFindings.push(finding);
+      findings.push(finding);
+    }
 
-    const finding = makeFinding({
-      ruleId: 'LN-R05-external-unconfirmed',
-      caseId,
-      projectId,
-      groupNumber: null,
-      status: 'insufficient_data',
-      tier: 35,
-      isOpen: true,
-      conditionCode: 'external_run_without_result',
-      reasonCode:
-        dispatchErrorCount === bucket.length
-          ? 'external_dispatch_error'
-          : queuedCount > 0
+    if (unconfirmed.length > 0) {
+      let queuedCount = 0;
+      let acceptedCount = 0;
+      let unpairedCount = 0;
+      let noResultCount = 0;
+      let hasExplicitCwdOverride = false;
+      let hasKnownParentBranch = false;
+
+      const refs: FindingEvidenceRef[] = unconfirmed.map((c) => {
+        if (c.outcome === 'queued') queuedCount++;
+        else if (c.outcome === 'accepted_no_result') acceptedCount++;
+        else if (c.outcome === 'unpaired_request') unpairedCount++;
+        else noResultCount++;
+
+        if (c.hasExplicitCwdOverride) hasExplicitCwdOverride = true;
+        if (c.hasKnownParentBranch) hasKnownParentBranch = true;
+
+        return {
+          kind: 'external_candidate',
+          groupNumber: null,
+          runIndex: null,
+          fileSlot: c.fileSlot,
+          callRef: c.callRef,
+          resultRef: c.resultRef,
+          role: 'external_request',
+          startedAt: c.startedAt,
+        };
+      });
+
+      const finding = makeFinding({
+        ruleId: 'LN-R05-external-unconfirmed',
+        caseId: `scope-${first.scopeHash}:external-${first.toolName}`,
+        projectId,
+        groupNumber: null,
+        status: 'insufficient_data',
+        tier: 35,
+        isOpen: true,
+        conditionCode: 'external_run_without_result',
+        reasonCode:
+          queuedCount > 0
             ? 'external_job_queued_no_result'
-            : unpairedCount === bucket.length
+            : unpairedCount === unconfirmed.length
               ? 'external_request_unpaired'
               : 'external_job_accepted_no_result',
-      missingDataCode: 'missing_external_job_result',
-      nextActionCode: 'check_external_runner_result',
-      evidenceRefs: refs,
-      metrics: {
-        externalCandidateCount: bucket.length,
-        toolName: first.toolName,
-        hasExplicitCwdOverride,
-        hasKnownParentBranch,
-        queuedCount,
-        acceptedCount,
-        dispatchErrorCount,
-        unpairedCount,
-        noResultCount,
-      },
-    });
-    externalFindings.push(finding);
-    findings.push(finding);
+        missingDataCode: 'missing_external_job_result',
+        nextActionCode: 'check_external_runner_result',
+        evidenceRefs: refs,
+        metrics: {
+          externalCandidateCount: unconfirmed.length,
+          toolName: first.toolName,
+          hasExplicitCwdOverride,
+          hasKnownParentBranch,
+          queuedCount,
+          acceptedCount,
+          dispatchErrorCount: 0,
+          unpairedCount,
+          noResultCount,
+        },
+      });
+      externalFindings.push(finding);
+      findings.push(finding);
+    }
   }
 
   findings.sort(compareFindings);
@@ -891,6 +1039,10 @@ export function evaluateReviewFindings(
     }
   }
 
+  const externalDispatchErrorCount = dedupedExternal.filter(
+    (c) => c.outcome === 'dispatch_error'
+  ).length;
+
   return {
     findings,
     byGroupNumber,
@@ -898,6 +1050,7 @@ export function evaluateReviewFindings(
     openGroupNumbers,
     singleRunOpenCount,
     externalCandidateCount: dedupedExternal.length,
+    externalDispatchErrorCount,
     deduplicatedExternalCandidates: dedupedExternal,
   };
 }
@@ -1146,11 +1299,13 @@ export function renderFindingText(
         if (finding.reasonCode === 'different_commit_recorded') {
           return {
             statusLabel,
-            title: `${label}: pass recorded on an older commit`,
+            title: `${label}: pass recorded on a different commit`,
             condition,
-            whatIsVisible: 'A newer commit SHA is recorded in the same project than the commit of this passing run.',
-            whatIsUnknown: 'Whether files covered by this check changed between the two commits or locally.',
-            whatToCheck: `Re-run ${label} on the current commit if related files changed (future check, not yet run).`,
+            whatIsVisible:
+              'A different commit SHA is recorded later in the logs for the same project than the commit of this passing run.',
+            whatIsUnknown:
+              'Commit ancestry, current HEAD, and whether files covered by this check changed between the two commits or locally.',
+            whatToCheck: `Confirm the active commit and re-run ${label} if related files changed (future check, not yet run).`,
             missingDataNote: null,
           };
         }
@@ -1257,6 +1412,32 @@ export function renderFindingText(
       case 'LN-R04-unconfirmed-outcome': {
         const condition =
           'The latest run must finish with a confirmed passing status (exit 0).';
+        if (finding.reasonCode === 'ambiguous_run_order') {
+          return {
+            statusLabel,
+            title: `${label}: conflicting outcomes with equal timestamps`,
+            condition,
+            whatIsVisible:
+              'Conflicting runs share equal timestamps without proven chronological order, so neither recovery nor regression can be proven.',
+            whatIsUnknown:
+              'Which conflicting run finished last and what the actual state of the working tree is.',
+            whatToCheck: `Re-run ${label} to confirm the current outcome (future check, not yet run).`,
+            missingDataNote: 'Needs distinct timestamps or proven single-session sequential order.',
+          };
+        }
+        if (finding.reasonCode === 'ambiguous_tool_result') {
+          return {
+            statusLabel,
+            title: `${label}: ambiguous tool result matching`,
+            condition,
+            whatIsVisible:
+              'Multiple pending tool calls shared the same call ID/context, so this outcome could not be reliably matched.',
+            whatIsUnknown:
+              'Which tool call produced which result and whether this specific command passed or failed.',
+            whatToCheck: `Inspect the source log records and re-run ${label} if needed to confirm the outcome (future check, not yet run).`,
+            missingDataNote: 'Needs unambiguous call-to-result pairing in the source logs.',
+          };
+        }
         if (finding.reasonCode === 'single_run_failed') {
           return {
             statusLabel,
@@ -1325,6 +1506,20 @@ export function renderFindingText(
       case 'LN-R05-external-unconfirmed': {
         const count = m.externalCandidateCount ?? 1;
         const tool = m.toolName ?? 'external tool';
+        if (finding.reasonCode === 'external_dispatch_error') {
+          return {
+            statusLabel,
+            title: `${count} external dispatch request(s) via ${tool} rejected`,
+            condition:
+              'External execution requests must be accepted by the runner before execution can start.',
+            whatIsVisible: `Observed ${count} ${tool} request(s) rejected during dispatch (is_error:true). These request(s) did not enter execution.`,
+            whatIsUnknown:
+              'Whether the rejection was caused by invalid parameters, permissions, or runner availability.',
+            whatToCheck:
+              'Inspect the dispatch error in the source logs before attempting to re-submit the request.',
+            missingDataNote: null,
+          };
+        }
         const condition =
           'External execution requests must have a recorded completion result before counting as verified.';
         const cwdNote = m.hasExplicitCwdOverride
@@ -1334,7 +1529,7 @@ export function renderFindingText(
           statusLabel,
           title: `${count} external run request(s) via ${tool} without confirmed result`,
           condition,
-          whatIsVisible: `Observed ${count} ${tool} request(s) (queued: ${m.queuedCount ?? 0}, accepted without result: ${m.acceptedCount ?? 0}, dispatch error: ${m.dispatchErrorCount ?? 0}, unpaired: ${m.unpairedCount ?? 0}). A queued receipt or is_error:false confirms dispatch only.`,
+          whatIsVisible: `Observed ${count} ${tool} request(s) (queued: ${m.queuedCount ?? 0}, accepted without result: ${m.acceptedCount ?? 0}, dispatch error: ${m.dispatchErrorCount ?? 0}, unpaired: ${m.unpairedCount ?? 0}). A queued receipt or is_error:false confirms dispatch for these recorded request(s) only — never completion or other requests.`,
           whatIsUnknown: `Actual test completion, PASS/FAIL status, and effective working directory. ${cwdNote}`,
           whatToCheck: 'Check the external runner output or import a completion log before treating these jobs as verified.',
           missingDataNote: 'Needs a documented completion event with final job status, exit code, and actual working directory/commit.',
@@ -1420,11 +1615,13 @@ export function renderFindingText(
       if (finding.reasonCode === 'different_commit_recorded') {
         return {
           statusLabel,
-          title: `${label}: успех относится к более старому коммиту`,
+          title: `${label}: успех относится к другому коммиту`,
           condition,
-          whatIsVisible: 'В журналах этого проекта зафиксирован другой (более новый) SHA коммита.',
-          whatIsUnknown: 'Менялись ли связанные с проверкой файлы между коммитами или локально.',
-          whatToCheck: `При изменении кода повторите ${label} на текущем коммите (будущая проверка, ещё не выполнена).`,
+          whatIsVisible:
+            'Позже в журнале этого проекта отмечен другой SHA коммита, отличный от коммита этого успешного запуска.',
+          whatIsUnknown:
+            'Родство коммитов (предок/потомок), текущий HEAD и менялись ли связанные файлы между коммитами или локально.',
+          whatToCheck: `Уточните текущий коммит и при изменении кода повторите ${label} (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -1530,6 +1727,32 @@ export function renderFindingText(
     }
     case 'LN-R04-unconfirmed-outcome': {
       const condition = 'Последний запуск должен завершиться подтверждённым успехом (код 0).';
+      if (finding.reasonCode === 'ambiguous_run_order') {
+        return {
+          statusLabel,
+          title: `${label}: конфликтующие исходы с одинаковым временем`,
+          condition,
+          whatIsVisible:
+            'Конфликтующие запуски имеют одинаковые метки времени без доказанного порядка, поэтому нельзя подтвердить ни восстановление, ни регрессию.',
+          whatIsUnknown:
+            'Какой из конфликтующих запусков завершился последним и каково фактическое состояние рабочей копии.',
+          whatToCheck: `Повторите ${label}, чтобы подтвердить текущий результат (будущая проверка, ещё не выполнена).`,
+          missingDataNote: 'Нужны различающиеся метки времени или доказанный порядок в пределах одной сессии.',
+        };
+      }
+      if (finding.reasonCode === 'ambiguous_tool_result') {
+        return {
+          statusLabel,
+          title: `${label}: неоднозначное сопоставление результата инструмента`,
+          condition,
+          whatIsVisible:
+            'Несколько ожидающих вызовов инструментов разделяли один идентификатор/контекст вызова, поэтому результат нельзя надёжно сопоставить.',
+          whatIsUnknown:
+            'Какой именно вызов дал какой результат и завершилась ли эта команда успехом или ошибкой.',
+          whatToCheck: `Проверьте исходные записи журнала и при необходимости повторите ${label} для подтверждения (будущая проверка, ещё не выполнена).`,
+          missingDataNote: 'Нужно однозначное сопоставление вызова и результата в исходных журналах.',
+        };
+      }
       if (finding.reasonCode === 'single_run_failed') {
         return {
           statusLabel,
@@ -1598,6 +1821,20 @@ export function renderFindingText(
     case 'LN-R05-external-unconfirmed': {
       const count = m.externalCandidateCount ?? 1;
       const tool = m.toolName ?? 'внешний инструмент';
+      if (finding.reasonCode === 'external_dispatch_error') {
+        return {
+          statusLabel,
+          title: `${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} внешней отправки (${tool}) отклонён`,
+          condition:
+            'Запросы внешнего запуска должны быть приняты раннером до начала выполнения.',
+          whatIsVisible: `Найдено ${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} ${tool}, отклонённых при отправке (is_error:true). Они не были переданы на выполнение.`,
+          whatIsUnknown:
+            'Вызван ли отказ некорректными параметрами, правами доступа или недоступностью раннера.',
+          whatToCheck:
+            'Проверьте ошибку отправки в исходных журналах перед повторной попыткой запуска.',
+          missingDataNote: null,
+        };
+      }
       const condition =
         'Запросы внешнего запуска должны иметь записанный итоговый результат, чтобы считаться проверкой.';
       const cwdNote = m.hasExplicitCwdOverride
@@ -1607,7 +1844,7 @@ export function renderFindingText(
         statusLabel,
         title: `${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} внешнего запуска (${tool}) без итога`,
         condition,
-        whatIsVisible: `Найдено ${count} ${pluralRu(count, 'вызов', 'вызова', 'вызовов')} ${tool} (в очереди: ${m.queuedCount ?? 0}, принято без итога: ${m.acceptedCount ?? 0}, ошибка отправки: ${m.dispatchErrorCount ?? 0}, без ответа: ${m.unpairedCount ?? 0}). Квитанция или is_error:false подтверждает только отправку.`,
+        whatIsVisible: `Найдено ${count} ${pluralRu(count, 'вызов', 'вызова', 'вызовов')} ${tool} (в очереди: ${m.queuedCount ?? 0}, принято без итога: ${m.acceptedCount ?? 0}, ошибка отправки: ${m.dispatchErrorCount ?? 0}, без ответа: ${m.unpairedCount ?? 0}). Квитанция или is_error:false подтверждает отправку только для этих записанных запросов — никогда завершение или другие запросы.`,
         whatIsUnknown: `Фактическое завершение, PASS/FAIL и рабочий каталог. ${cwdNote}`,
         whatToCheck: 'Проверьте итоговый статус во внешнем раннере или добавьте журнал завершения.',
         missingDataNote: 'Нужна документированная запись завершения с итоговым статусом, кодом выхода и фактическим каталогом/коммитом.',

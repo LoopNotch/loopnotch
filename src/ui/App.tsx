@@ -130,6 +130,10 @@ export function App() {
     runIndex: number | null;
     nonce: number;
   } | null>(null);
+  const [returnFromJump, setReturnFromJump] = useState<{
+    groupKey: string;
+    groupNumber: number;
+  } | null>(null);
   const [diagnosticsOpenNonce, setDiagnosticsOpenNonce] = useState(0);
 
   const [ccusageReport, setCcusageReport] =
@@ -282,6 +286,7 @@ export function App() {
       setActiveFilter('allCommands');
     }
     setSelectedKey(key);
+    setReturnFromJump(null);
     setFocusedEvidence((prev) => (prev && prev.groupKey === key ? prev : null));
     setCasesOpen(false);
   };
@@ -293,6 +298,7 @@ export function App() {
     if (!filteredGroups.some((g) => g.key === groupKey)) {
       setActiveFilter('allCommands');
     }
+    setReturnFromJump(null);
     setSelectedKey(groupKey);
     setCasesOpen(false);
     setFocusedEvidence((prev) => ({
@@ -302,13 +308,37 @@ export function App() {
     }));
   };
 
-  const handleJumpToRun = (runIndex: number) => {
-    if (!selectedGroup) return;
+  const handleJumpToEvidenceRef = (ref: FindingEvidenceRef) => {
+    if (ref.groupNumber === null) return;
+    const targetGroup = report.groups.find((g) => g.number === ref.groupNumber);
+    if (!targetGroup) return;
+    if (!filteredGroups.some((g) => g.key === targetGroup.key)) {
+      setActiveFilter('allCommands');
+    }
+    if (selectedGroup && targetGroup.key !== selectedGroup.key) {
+      setReturnFromJump({
+        groupKey: selectedGroup.key,
+        groupNumber: selectedGroup.number,
+      });
+    }
+    setSelectedKey(targetGroup.key);
+    setCasesOpen(false);
     setFocusedEvidence((prev) => ({
-      groupKey: selectedGroup.key,
-      runIndex,
+      groupKey: targetGroup.key,
+      runIndex: ref.runIndex,
       nonce: (prev?.nonce ?? 0) + 1,
     }));
+  };
+
+  const handleReturnFromJump = () => {
+    if (!returnFromJump) return;
+    if (!filteredGroups.some((g) => g.key === returnFromJump.groupKey)) {
+      setActiveFilter('allCommands');
+    }
+    setSelectedKey(returnFromJump.groupKey);
+    setFocusedEvidence(null);
+    setReturnFromJump(null);
+    setCasesOpen(false);
   };
 
   const handleInspectDiagnostics = () => {
@@ -337,6 +367,7 @@ export function App() {
     setDiagnostics([]);
     setExternalCandidates([]);
     setFocusedEvidence(null);
+    setReturnFromJump(null);
     setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
@@ -377,6 +408,7 @@ export function App() {
     setDiagnostics([]);
     setExternalCandidates([]);
     setFocusedEvidence(null);
+    setReturnFromJump(null);
     setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
@@ -411,6 +443,7 @@ export function App() {
     setDiagnostics([]);
     setExternalCandidates([]);
     setFocusedEvidence(null);
+    setReturnFromJump(null);
     setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
@@ -444,6 +477,7 @@ export function App() {
       setDiagnostics([]);
       setExternalCandidates([]);
       setFocusedEvidence(null);
+      setReturnFromJump(null);
       setDiagnosticsOpenNonce(0);
       setRejectedReason(null);
       setJoinMode(false);
@@ -477,6 +511,7 @@ export function App() {
           setDiagnostics([]);
           setExternalCandidates([]);
           setFocusedEvidence(null);
+          setReturnFromJump(null);
           setDiagnosticsOpenNonce(0);
           setRejectedReason(null);
           setJoinMode(false);
@@ -727,6 +762,7 @@ export function App() {
     setDiagnostics(parsed.diagnostics);
     setExternalCandidates(parsed.externalCandidates);
     setFocusedEvidence(null);
+    setReturnFromJump(null);
     setDiagnosticsOpenNonce(0);
     setRejectedReason(parsed.rejectedReason);
     setJoinMode(options.joinAsSingleProject);
@@ -947,6 +983,8 @@ export function App() {
                 action={topNextAction}
                 groups={report.groups}
                 diagnostics={diagnostics}
+                externalFindings={reviewEvaluation.externalFindings}
+                externalDispatchErrorCount={reviewEvaluation.externalDispatchErrorCount}
                 isDemo={isDemo}
                 customLabels={customLabels}
                 locale={locale}
@@ -976,7 +1014,9 @@ export function App() {
                     ? (reviewEvaluation.byGroupNumber[selectedGroup.number] ?? [])
                     : []
                 }
+                externalFindings={reviewEvaluation.externalFindings}
                 externalCandidateCount={reviewEvaluation.externalCandidateCount}
+                externalDispatchErrorCount={reviewEvaluation.externalDispatchErrorCount}
                 diagnostics={diagnostics}
                 focusedRunIndex={
                   selectedGroup && focusedEvidence?.groupKey === selectedGroup.key
@@ -988,7 +1028,9 @@ export function App() {
                     ? focusedEvidence.nonce
                     : 0
                 }
-                onJumpToRun={handleJumpToRun}
+                onJumpToEvidenceRef={handleJumpToEvidenceRef}
+                returnFromJump={returnFromJump}
+                onReturnFromJump={handleReturnFromJump}
                 hasAnyGroups={report.groups.length > 0}
                 hasActiveCcusageWithoutLogs={
                   demoMode === 'none' &&
@@ -1026,9 +1068,11 @@ export function App() {
                 diagnostics={diagnostics}
                 rejectedReason={rejectedReason}
                 hasGroups={report.groups.length > 0}
+                uniqueExternalCount={reviewEvaluation.externalCandidateCount}
                 resetNonce={resetNonce}
                 forceOpenNonce={diagnosticsOpenNonce}
                 report={report}
+                locale={locale}
                 dict={dict}
               />
             </div>
@@ -1071,6 +1115,7 @@ export function App() {
         onCustomLabelChange={handleCustomLabelChange}
         preferredProjectId={selectedGroup?.projectId}
         externalCandidateCount={reviewEvaluation.externalCandidateCount}
+        externalDispatchErrorCount={reviewEvaluation.externalDispatchErrorCount}
         resetNonce={resetNonce}
         locale={locale}
         dict={dict}

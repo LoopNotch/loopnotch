@@ -5,6 +5,7 @@ import type { Dictionary, Locale } from '../../i18n/index';
 import {
   formatDateLong,
   formatDuration,
+  formatLogRef,
   formatTimestamp,
   formatTimeShort,
   getRunModelChanges,
@@ -216,8 +217,8 @@ export function Timeline({
                   )}
                   <p>
                     {dict.timeline.filePrefix} {r.fileSlot} {r.fileName} ·{' '}
-                    {r.callRef}
-                    {r.resultRef && ` → ${r.resultRef}`}
+                    {formatLogRef(r.callRef, locale)}
+                    {r.resultRef && ` → ${formatLogRef(r.resultRef, locale)}`}
                   </p>
                 </div>
               </details>

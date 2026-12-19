@@ -17,7 +17,7 @@ import {
   parseCcusageContent,
   sortGroupsWithCcusage,
 } from './ccusage/index';
-import { analyze, stripRawOutputsForUi } from './core/analyze';
+import { analyze, isProvablyAfter, stripRawOutputsForUi } from './core/analyze';
 import {
   deduplicateExternalCandidates,
   evaluateReviewFindings,
@@ -63,6 +63,7 @@ export {
   generateHandoffText,
   getDefaultSelection,
   isOpenVerificationGroup,
+  isProvablyAfter,
   isVerificationCommand,
   matchCcusageToReport,
   normalizeCcusageAgent,
@@ -110,6 +111,8 @@ function toCompatEvent(e: RunEvent): CompatEvent {
     fileName: e.fileName,
     ref: e.callRef,
     resultRef: e.resultRef,
+    ...(e.callOrder !== undefined ? { callOrder: e.callOrder } : {}),
+    ...(e.resultOrder !== undefined ? { resultOrder: e.resultOrder } : {}),
     gitBranch: e.gitBranch ?? null,
     gitCommit: e.gitCommit ?? null,
     gitDirty: e.gitDirty ?? null,
@@ -159,6 +162,12 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
   }
   if (raw.fileHash !== undefined) {
     ev.fileHash = raw.fileHash;
+  }
+  if (raw.callOrder !== undefined) {
+    ev.callOrder = raw.callOrder;
+  }
+  if (raw.resultOrder !== undefined) {
+    ev.resultOrder = raw.resultOrder;
   }
   return ev;
 }

@@ -76,6 +76,7 @@ export const ru: Dictionary = {
   classifications: {
     repeated_error: 'Ошибка повторилась',
     regressed_after_success: 'Ошибка после успеха',
+    ambiguous_order: 'Порядок не подтверждён',
     cross_branch_unconfirmed: 'Успех на другой ветке (не подтверждено)',
     different_errors: 'Команда повторялась, ошибки различаются',
     single_error_repeat: 'Повтор с одной ошибкой',
@@ -95,6 +96,7 @@ export const ru: Dictionary = {
   handoffBadges: {
     repeated_error: 'Повторяющаяся ошибка',
     regressed_after_success: 'Ошибка после успеха',
+    ambiguous_order: 'Порядок не подтверждён',
     cross_branch_unconfirmed: 'Успех на другой ветке',
     different_errors: 'Ошибки различаются',
     recovered_after_error: 'Успешная последующая проверка',
@@ -154,7 +156,8 @@ export const ru: Dictionary = {
     descriptions: {
       needs_attention: 'Последний запуск завершился ошибкой или не имеет подтверждённого успеха.',
       different_branch: 'Проверка прошла на другой ветке Git относительно последнего известного состояния проекта.',
-      different_commit: 'Ветка совпадает, но последний известный коммит проекта отличается от коммита проверки.',
+      different_commit:
+        'Ветка совпадает, а позже в журналах зафиксирован другой SHA коммита, отличный от коммита проверки (родство коммитов не проверяется).',
       same_branch_commit_unknown: 'Проверка прошла на той же ветке, однако коммит не зафиксирован в журнале.',
       matches_known_version:
         'Ветка и коммит совпадают с последним известным состоянием (без гарантии отсутствия незафиксированных правок).',
@@ -253,6 +256,8 @@ export const ru: Dictionary = {
     multiClusterBanner:
       'Обнаружены несколько отдельных групп повторяющихся ошибок — выводы внутри каждой группы совпадают, но различаются между собой.',
     parallelBanner: 'Часть запусков этой команды выполнялась параллельно с пересечением по времени.',
+    ambiguousOrderBanner:
+      'Из-за одинаковых временных меток нельзя подтвердить, завершился ли успешный или ошибочный запуск позже (разные файлы, сессии или нет данных о порядке). Ни исправление, ни регрессия не доказаны — повторите команду для подтверждения.',
     demoNextStepAuth:
       'Повторно запустите `pytest tests/test_auth.py -q` на текущей ветке `feat/auth-refresh`: успех в Antigravity был получен на `main` и не подтверждает исправление здесь.',
     demoNextStepImport:
@@ -442,22 +447,34 @@ export const ru: Dictionary = {
     truncatedOutputsLabel: 'Обрезано выводов:',
     externalUnconfirmedLabel: 'Внешних без итога:',
     externalUnconfirmedPill: 'Внешних без итога',
+    externalDispatchErrorLabel: 'Ошибок отправки внешних запросов:',
+    externalDispatchErrorPill: 'Ошибок отправки',
+    rawInFilesPrefix: 'всего в файлах:',
   },
   reviewAction: {
     eyebrow: 'Что проверить первым',
     ariaLabel: 'Рекомендуемая первая проверка',
     openCountLabel: 'открыто',
     externalCountLabel: 'внешних без итога',
+    externalDispatchErrorCountLabel: 'ошибок отправки',
     jumpToEvidence: 'Перейти к доказательствам',
     inspectDiagnostics: 'Открыть диагностику',
     ccusageTieBreakNote: 'При равном приоритете учтён расход всей сессии (не одной команды).',
     externalSecondaryPrefix: 'Внешних запросов запуска без итога:',
     externalSecondarySuffix: '(очередь ≠ PASS).',
+    externalDispatchSecondaryPrefix: 'Ошибок отправки внешних запросов:',
+    externalDispatchSecondarySuffix: '(не отправлено во внешний инструмент).',
     caveatHeading: 'Открытых ошибок в проверенных журналах не обнаружено — проверьте актуальность версии',
     cleanHeading: 'Открытых ошибок в проверенных журналах не обнаружено',
     cleanBody: 'Отсутствие предупреждений не гарантирует успех всего проекта; незафиксированные локальные правки не видны в журналах.',
     externalOnlyHeading: 'Команд оболочки нет — внешние запросы без подтверждения результата',
     externalOnlyBody: 'Формат журнала распознан, но найдены только запросы запуска во внешнем инструменте. Квитанция о постановке в очередь не доказывает PASS/FAIL или рабочий каталог.',
+    externalDispatchOnlyHeading: 'Команд оболочки нет — ошибка отправки внешнего запроса',
+    externalDispatchOnlyBody:
+      'Формат журнала распознан, но найдены только отклонённые запросы отправки во внешний инструмент (is_error:true). Запуск не был принят в очередь.',
+    externalMixedHeading: 'Команд оболочки нет — ошибки отправки и внешние запросы без итога',
+    externalMixedBody:
+      'Формат журнала распознан: есть как отклонённые запросы отправки (is_error:true), так и поставленные в очередь/неподтверждённые внешние запросы. Отклонённые вызовы не отправлялись; квитанции очереди не доказывают PASS/FAIL или рабочий каталог.',
     noCommandsHeading: 'Формат распознан — найдено 0 поддерживаемых команд оболочки',
     noCommandsBody: 'В выбранных файлах нет поддерживаемых команд оболочки и распознанных запросов внешнего запуска.',
     unreadableHeading: 'Не удалось прочитать выбранные файлы',
@@ -470,11 +487,16 @@ export const ru: Dictionary = {
     checkLabel: 'Что проверить',
     evidenceLabel: 'Доказательства',
     jumpToRunPrefix: 'Запуск',
+    backToCasePrefix: 'Назад к',
     rulesToggleLabel: 'Основания правил',
     conditionLabel: 'Условие',
     missingDataLabel: 'Не хватает данных',
     noFindingsNote: 'По этому случаю предупреждения правил не сработали.',
     externalNoticeTitle: 'Обнаружены внешние запросы запуска (без итога)',
+    externalDispatchErrorTitle: 'Ошибки отправки внешних запросов',
+    externalQueuedNoticeTitle: 'Внешние запросы без подтверждённого результата',
+    externalDispatchCountPrefix: 'ошибок отправки',
+    externalQueuedCountPrefix: 'в очереди/без итога',
   },
   dropOverlay: {
     ariaLabel: 'Загрузка файлов',

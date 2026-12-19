@@ -17,6 +17,7 @@ export function buildCaseFactBundle(
     customLabel?: string;
     locale?: Locale;
     externalCandidateCount?: number;
+    externalDispatchErrorCount?: number;
   }
 ): HandoffFactBundle {
   const locale = options?.locale ?? 'ru';
@@ -45,6 +46,7 @@ export function buildCaseFactBundle(
       recoveryBranchComparison: safeCase.recoveryBranchComparison,
       recoveryBranchMissingSide: safeCase.recoveryBranchMissingSide,
       uncommittedCaveat: true,
+      hasAmbiguousOrder: safeCase.hasAmbiguousOrder,
     });
   }
 
@@ -52,6 +54,7 @@ export function buildCaseFactBundle(
     safeCase.classification === 'cross_branch_unconfirmed' || safeCase.successOnDifferentBranch;
   const hasTruncatedData = safeCase.hasTruncatedError || group.hasTooLargeError;
   const hasIncompleteData =
+    safeCase.hasAmbiguousOrder ||
     safeCase.unknownCount > 0 ||
     safeCase.canceledCount > 0 ||
     safeCase.hasEmptyError ||
@@ -69,6 +72,10 @@ export function buildCaseFactBundle(
     hasIncompleteData,
     hasTruncatedData,
     externalCandidateCount: Math.max(0, Math.trunc(options?.externalCandidateCount ?? 0)),
+    externalDispatchErrorCount: Math.max(
+      0,
+      Math.trunc(options?.externalDispatchErrorCount ?? 0)
+    ),
     singleCase: safeCase,
   };
 }
@@ -81,6 +88,7 @@ export function buildReportFactBundle(
     customLabels?: Record<string, string>;
     locale?: Locale;
     externalCandidateCount?: number;
+    externalDispatchErrorCount?: number;
   }
 ): HandoffFactBundle {
   const locale = options?.locale ?? 'ru';
@@ -132,8 +140,10 @@ export function buildReportFactBundle(
   const hasTruncatedData =
     cases.some((c) => c.hasTruncatedError) || selectedGroups.some((g) => g.hasTooLargeError);
   const hasIncompleteData =
-    cases.some((c) => c.unknownCount > 0 || c.canceledCount > 0 || c.hasEmptyError) ||
-    hasTruncatedData;
+    cases.some(
+      (c) =>
+        c.hasAmbiguousOrder || c.unknownCount > 0 || c.canceledCount > 0 || c.hasEmptyError
+    ) || hasTruncatedData;
 
   return {
     level: 'report',
@@ -148,6 +158,10 @@ export function buildReportFactBundle(
     hasIncompleteData,
     hasTruncatedData,
     externalCandidateCount: Math.max(0, Math.trunc(options?.externalCandidateCount ?? 0)),
+    externalDispatchErrorCount: Math.max(
+      0,
+      Math.trunc(options?.externalDispatchErrorCount ?? 0)
+    ),
     singleCase: cases.length === 1 ? cases[0]! : null,
   };
 }
