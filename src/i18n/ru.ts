@@ -6,6 +6,7 @@ import { APP_VERSION } from '../version';
 export const STATUS_REASONS_RU: Record<StatusReason, string> = {
   exit_zero: 'код завершения 0',
   exit_nonzero: 'ненулевой код завершения',
+  tool_ok: 'завершено без ошибки инструмента',
   tool_error: 'ошибка инструмента',
   missing_status: 'статус отсутствует',
   background_running: 'фоновый процесс',
@@ -236,7 +237,7 @@ export const ru: Dictionary = {
     verifiedCheckDifferentCommit: 'Другой коммит — актуальность не подтверждена',
     verifiedCheckRelevanceUnconfirmed: 'Актуальность не подтверждена',
     verifiedCheckUnconfirmedNote:
-      'Команда завершилась с кодом 0, но по этим журналам нельзя подтвердить ветку или актуальность для исходной проверки.',
+      'Команда прошла успешно, но по этим журналам нельзя подтвердить ветку или актуальность для исходной проверки.',
     commandPrefix: 'Команда',
     startedPrefix: 'Начало',
     completedPrefix: 'Завершение',

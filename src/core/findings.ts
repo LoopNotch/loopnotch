@@ -46,6 +46,7 @@ export interface ReviewFindingMetrics {
   clusterCount?: number;
   sessionCount?: number;
   unconfirmedFailingBranchCount?: number;
+  branchConfirmed?: boolean;
   externalCandidateCount?: number;
   toolName?: string;
   hasExplicitCwdOverride?: boolean;
@@ -131,9 +132,36 @@ function isUnknownRecoveryBranch(group: CommandGroup): boolean {
   );
 }
 
+interface OrderedRunEntry {
+  run: RunEvent;
+  runIndex: number;
+}
+
+interface BranchRecoveryEvidence {
+  branch: string;
+  errorsOnB: OrderedRunEntry[];
+  lastErr: OrderedRunEntry;
+  lastErrOrderPos: number;
+  sameBranchPass: OrderedRunEntry | null;
+  unknownBranchPass: OrderedRunEntry | null;
+  differentBranchPass: OrderedRunEntry | null;
+}
+
+function compareOptionalOrder(a?: number | null, b?: number | null): number {
+  const aFinite = typeof a === 'number' && Number.isFinite(a);
+  const bFinite = typeof b === 'number' && Number.isFinite(b);
+  if (aFinite && bFinite) {
+    return a - b;
+  }
+  if (aFinite !== bFinite) {
+    return aFinite ? -1 : 1;
+  }
+  return 0;
+}
+
 function sortRunsByCompletionWithIndex(
   runs: readonly RunEvent[]
-): Array<{ run: RunEvent; runIndex: number }> {
+): OrderedRunEntry[] {
   return runs
     .map((run, runIndex) => ({ run, runIndex }))
     .sort((a, b) => {
@@ -143,10 +171,32 @@ function sortRunsByCompletionWithIndex(
       if (a.run.startedAt !== b.run.startedAt) return a.run.startedAt - b.run.startedAt;
       const sidDiff = a.run.sessionId.localeCompare(b.run.sessionId);
       if (sidDiff !== 0) return sidDiff;
+      const hashDiff = (a.run.fileHash ?? '').localeCompare(b.run.fileHash ?? '');
+      if (hashDiff !== 0) return hashDiff;
+      if (a.run.fileHash && a.run.fileHash === b.run.fileHash) {
+        const callOrderDiff = compareOptionalOrder(a.run.callOrder, b.run.callOrder);
+        if (callOrderDiff !== 0) return callOrderDiff;
+        const resultOrderDiff = compareOptionalOrder(a.run.resultOrder, b.run.resultOrder);
+        if (resultOrderDiff !== 0) return resultOrderDiff;
+      }
       const callDiff = a.run.callId.localeCompare(b.run.callId);
       if (callDiff !== 0) return callDiff;
       return a.runIndex - b.runIndex;
     });
+}
+
+function pushUniqueRunRef(
+  refs: FindingEvidenceRef[],
+  seen: Set<string>,
+  groupNumber: number,
+  entry: OrderedRunEntry,
+  role: FindingEvidenceRef['role']
+): boolean {
+  const key = `${entry.runIndex}:${role}`;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  refs.push(makeRunRef(groupNumber, entry.runIndex, entry.run, role));
+  return true;
 }
 
 function makeRunRef(
@@ -201,49 +251,118 @@ function makeFinding(params: {
   };
 }
 
-function findUnconfirmedFailingBranches(
-  ordered: Array<{ run: RunEvent; runIndex: number }>
-): Array<{ branch: string; lastErr: { run: RunEvent; runIndex: number } }> {
-  const failedBranches = new Set<string>();
-  for (const item of ordered) {
-    if (item.run.status === 'error') {
-      const b = normBranch(item.run.gitBranch);
-      if (b) {
-        failedBranches.add(b);
-      }
+function analyzeBranchRecoveryEvidence(ordered: OrderedRunEntry[]): {
+  branches: BranchRecoveryEvidence[];
+  unknownErrors: OrderedRunEntry[];
+} {
+  const errorsByBranch = new Map<string, { errorsOnB: OrderedRunEntry[]; lastErrOrderPos: number }>();
+  const unknownErrors: OrderedRunEntry[] = [];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const item = ordered[i]!;
+    if (item.run.status !== 'error') continue;
+    const b = normBranch(item.run.gitBranch);
+    if (b === null) {
+      unknownErrors.push(item);
+      continue;
     }
+    let entry = errorsByBranch.get(b);
+    if (!entry) {
+      entry = { errorsOnB: [], lastErrOrderPos: i };
+      errorsByBranch.set(b, entry);
+    }
+    entry.errorsOnB.push(item);
+    entry.lastErrOrderPos = i;
   }
 
-  const unconfirmed: Array<{ branch: string; lastErr: { run: RunEvent; runIndex: number } }> = [];
-  const sortedBranches = Array.from(failedBranches).sort();
+  const branches: BranchRecoveryEvidence[] = [];
+  for (const [branch, { errorsOnB, lastErrOrderPos }] of errorsByBranch) {
+    const lastErr = errorsOnB[errorsOnB.length - 1]!;
+    let sameBranchPass: OrderedRunEntry | null = null;
+    let unknownBranchPass: OrderedRunEntry | null = null;
+    let differentBranchPass: OrderedRunEntry | null = null;
 
-  for (const b of sortedBranches) {
-    let lastErrIdx = -1;
     for (let i = ordered.length - 1; i >= 0; i--) {
-      if (
-        ordered[i]!.run.status === 'error' &&
-        normBranch(ordered[i]!.run.gitBranch) === b
-      ) {
-        lastErrIdx = i;
+      const item = ordered[i]!;
+      if (item.run.status !== 'ok') continue;
+      if (!errorsOnB.every((err) => isProvablyAfter(item.run, err.run))) continue;
+      const pb = normBranch(item.run.gitBranch);
+      if (pb === branch) {
+        if (!sameBranchPass) sameBranchPass = item;
+      } else if (pb === null) {
+        if (!unknownBranchPass) unknownBranchPass = item;
+      } else if (!differentBranchPass) {
+        differentBranchPass = item;
+      }
+      if (sameBranchPass && unknownBranchPass && differentBranchPass) {
         break;
       }
     }
-    if (lastErrIdx < 0) continue;
 
-    const lastErr = ordered[lastErrIdx]!;
-    const hasSubsequentPassOnB = ordered.some(
-      (item) =>
-        item.run.status === 'ok' &&
-        normBranch(item.run.gitBranch) === b &&
-        isProvablyAfter(item.run, lastErr.run)
-    );
+    branches.push({
+      branch,
+      errorsOnB,
+      lastErr,
+      lastErrOrderPos,
+      sameBranchPass,
+      unknownBranchPass,
+      differentBranchPass,
+    });
+  }
 
-    if (!hasSubsequentPassOnB) {
-      unconfirmed.push({ branch: b, lastErr });
+  branches.sort(
+    (a, b) => a.lastErrOrderPos - b.lastErrOrderPos || a.branch.localeCompare(b.branch)
+  );
+
+  return { branches, unknownErrors };
+}
+
+function findConfirmingPassForUnknownErrors(
+  ordered: OrderedRunEntry[],
+  unknownErrors: OrderedRunEntry[],
+  lastEntry: OrderedRunEntry | undefined,
+  wantKnownBranch: boolean
+): OrderedRunEntry | null {
+  const matchesBranch = (run: RunEvent) =>
+    wantKnownBranch
+      ? normBranch(run.gitBranch) !== null
+      : normBranch(run.gitBranch) === null;
+
+  if (
+    lastEntry &&
+    lastEntry.run.status === 'ok' &&
+    matchesBranch(lastEntry.run) &&
+    unknownErrors.every((e) => isProvablyAfter(lastEntry.run, e.run))
+  ) {
+    return lastEntry;
+  }
+
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const item = ordered[i]!;
+    if (
+      item.run.status === 'ok' &&
+      matchesBranch(item.run) &&
+      unknownErrors.every((e) => isProvablyAfter(item.run, e.run))
+    ) {
+      return item;
     }
   }
 
-  return unconfirmed;
+  const latestUnknownErr = unknownErrors[unknownErrors.length - 1] ?? null;
+  if (latestUnknownErr) {
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      const item = ordered[i]!;
+      if (
+        item.run.status === 'ok' &&
+        matchesBranch(item.run) &&
+        isProvablyAfter(item.run, latestUnknownErr.run)
+      ) {
+        return item;
+      }
+    }
+  }
+
+  return lastEntry ?? null;
 }
 
 function findLatestCommitReference(
@@ -393,20 +512,51 @@ export function evaluateReviewFindings(
       }
     };
 
+    const { branches: branchEvidence, unknownErrors } =
+      !group.hasAmbiguousOrder && group.failCount > 0 && lastRun.status === 'ok'
+        ? analyzeBranchRecoveryEvidence(ordered)
+        : { branches: [] as BranchRecoveryEvidence[], unknownErrors: [] as OrderedRunEntry[] };
+
     // LN-R01: Branch-scoped verification (FAIL A -> PASS B / unknown branch / multiple failing branches)
     if (!group.hasAmbiguousOrder && group.failCount > 0 && lastRun.status === 'ok') {
-      const unconfirmedBranches = findUnconfirmedFailingBranches(ordered);
       if (group.successOnDifferentBranch) {
-        const refs: FindingEvidenceRef[] = unconfirmedBranches.map((ub) =>
-          makeRunRef(group.number, ub.lastErr.runIndex, ub.lastErr.run, 'failure')
+        const confirmedDifferent = branchEvidence.filter(
+          (s) => !s.sameBranchPass && !s.unknownBranchPass
         );
+        const refs: FindingEvidenceRef[] = [];
+        const seen = new Set<string>();
+        for (const s of confirmedDifferent) {
+          pushUniqueRunRef(refs, seen, group.number, s.lastErr, 'failure');
+        }
         if (refs.length === 0) {
           const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
           if (latestErr) {
-            refs.push(makeRunRef(group.number, latestErr.runIndex, latestErr.run, 'failure'));
+            pushUniqueRunRef(refs, seen, group.number, latestErr, 'failure');
           }
         }
-        refs.push(makeRunRef(group.number, lastRunIndex, lastRun, 'pass'));
+        const lastEntryBranch = lastEntry ? normBranch(lastEntry.run.gitBranch) : null;
+        if (
+          lastEntry &&
+          lastEntryBranch !== null &&
+          confirmedDifferent.every(
+            (s) =>
+              lastEntryBranch !== s.branch &&
+              s.errorsOnB.every((e) => isProvablyAfter(lastEntry.run, e.run))
+          )
+        ) {
+          pushUniqueRunRef(refs, seen, group.number, lastEntry, 'pass');
+        } else {
+          let hasPassRef = false;
+          for (const s of confirmedDifferent) {
+            if (s.differentBranchPass) {
+              pushUniqueRunRef(refs, seen, group.number, s.differentBranchPass, 'pass');
+              hasPassRef = true;
+            }
+          }
+          if (!hasPassRef && lastEntry) {
+            pushUniqueRunRef(refs, seen, group.number, lastEntry, 'pass');
+          }
+        }
 
         addGroupFinding(
           makeFinding({
@@ -419,24 +569,47 @@ export function evaluateReviewFindings(
             isOpen: true,
             conditionCode: 'fail_branch_unverified_after_pass',
             reasonCode:
-              unconfirmedBranches.length > 1
+              confirmedDifferent.length > 1
                 ? 'multiple_failing_branches_unverified'
                 : 'pass_on_different_branch',
             nextActionCode: 'confirm_branch_and_rerun_command',
             evidenceRefs: refs,
             metrics: {
               failCount: group.failCount,
-              unconfirmedFailingBranchCount: Math.max(1, unconfirmedBranches.length),
+              unconfirmedFailingBranchCount: Math.max(1, confirmedDifferent.length),
             },
           })
         );
-      } else if (isUnknownRecoveryBranch(group)) {
-        const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
+      } else if (
+        group.recoveryBranchComparison === 'unknown' &&
+        group.recoveryBranchMissingSide === 'pass'
+      ) {
+        const unconfirmedWithUnknown = branchEvidence.filter(
+          (s) => !s.sameBranchPass && s.unknownBranchPass !== null
+        );
         const refs: FindingEvidenceRef[] = [];
-        if (latestErr) {
-          refs.push(makeRunRef(group.number, latestErr.runIndex, latestErr.run, 'failure'));
+        const seen = new Set<string>();
+        for (const s of unconfirmedWithUnknown) {
+          pushUniqueRunRef(refs, seen, group.number, s.lastErr, 'failure');
         }
-        refs.push(makeRunRef(group.number, lastRunIndex, lastRun, 'pass'));
+        for (const s of unconfirmedWithUnknown) {
+          pushUniqueRunRef(refs, seen, group.number, s.unknownBranchPass!, 'pass');
+        }
+        if (refs.length === 0) {
+          const latestKnownErr = [...ordered]
+            .reverse()
+            .find((x) => x.run.status === 'error' && normBranch(x.run.gitBranch) !== null);
+          if (latestKnownErr) {
+            pushUniqueRunRef(refs, seen, group.number, latestKnownErr, 'failure');
+          }
+          const latestUnknownPass = [...ordered]
+            .reverse()
+            .find((x) => x.run.status === 'ok' && normBranch(x.run.gitBranch) === null);
+          const fallbackPass = latestUnknownPass ?? lastEntry;
+          if (fallbackPass) {
+            pushUniqueRunRef(refs, seen, group.number, fallbackPass, 'pass');
+          }
+        }
 
         addGroupFinding(
           makeFinding({
@@ -448,16 +621,54 @@ export function evaluateReviewFindings(
             tier: group.isVerificationCheck ? 10 : 30,
             isOpen: true,
             conditionCode: 'fail_branch_unverified_after_pass',
-            reasonCode:
-              group.recoveryBranchMissingSide === 'pass'
-                ? 'pass_branch_unknown'
-                : 'error_branch_unknown',
+            reasonCode: 'pass_branch_unknown',
             missingDataCode: 'missing_git_branch',
             nextActionCode: 'confirm_branch_and_rerun_command',
             evidenceRefs: refs,
             metrics: {
               failCount: group.failCount,
-              unconfirmedFailingBranchCount: unconfirmedBranches.length || undefined,
+              unconfirmedFailingBranchCount: unconfirmedWithUnknown.length || undefined,
+            },
+          })
+        );
+      } else if (
+        group.recoveryBranchComparison === 'unknown' &&
+        group.recoveryBranchMissingSide === 'error'
+      ) {
+        const latestUnknownErr = unknownErrors[unknownErrors.length - 1] ?? null;
+        const knownPass = findConfirmingPassForUnknownErrors(
+          ordered,
+          unknownErrors,
+          lastEntry,
+          true
+        );
+        const refs: FindingEvidenceRef[] = [];
+        const seen = new Set<string>();
+        if (latestUnknownErr) {
+          pushUniqueRunRef(refs, seen, group.number, latestUnknownErr, 'failure');
+        }
+        if (knownPass) {
+          pushUniqueRunRef(refs, seen, group.number, knownPass, 'pass');
+        }
+        const unconfirmedCount = branchEvidence.filter((s) => !s.sameBranchPass).length;
+
+        addGroupFinding(
+          makeFinding({
+            ruleId: 'LN-R01-branch-verification',
+            caseId,
+            projectId: group.projectId,
+            groupNumber: group.number,
+            status: 'insufficient_data',
+            tier: group.isVerificationCheck ? 10 : 30,
+            isOpen: true,
+            conditionCode: 'fail_branch_unverified_after_pass',
+            reasonCode: 'error_branch_unknown',
+            missingDataCode: 'missing_git_branch',
+            nextActionCode: 'confirm_branch_and_rerun_command',
+            evidenceRefs: refs,
+            metrics: {
+              failCount: group.failCount,
+              unconfirmedFailingBranchCount: unconfirmedCount || undefined,
             },
           })
         );
@@ -465,12 +676,21 @@ export function evaluateReviewFindings(
         group.recoveryBranchComparison === 'unknown' &&
         group.recoveryBranchMissingSide === 'both'
       ) {
-        const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
+        const latestUnknownErr = unknownErrors[unknownErrors.length - 1] ?? null;
+        const unknownPass = findConfirmingPassForUnknownErrors(
+          ordered,
+          unknownErrors,
+          lastEntry,
+          false
+        );
         const refs: FindingEvidenceRef[] = [];
-        if (latestErr) {
-          refs.push(makeRunRef(group.number, latestErr.runIndex, latestErr.run, 'failure'));
+        const seen = new Set<string>();
+        if (latestUnknownErr) {
+          pushUniqueRunRef(refs, seen, group.number, latestUnknownErr, 'failure');
         }
-        refs.push(makeRunRef(group.number, lastRunIndex, lastRun, 'pass'));
+        if (unknownPass) {
+          pushUniqueRunRef(refs, seen, group.number, unknownPass, 'pass');
+        }
 
         addGroupFinding(
           makeFinding({
@@ -492,12 +712,22 @@ export function evaluateReviewFindings(
           })
         );
       } else if (group.recoveryBranchComparison === 'same') {
-        const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
+        const recoveredBranches = branchEvidence.filter((s) => s.sameBranchPass !== null);
         const refs: FindingEvidenceRef[] = [];
-        if (latestErr) {
-          refs.push(makeRunRef(group.number, latestErr.runIndex, latestErr.run, 'failure'));
+        const seen = new Set<string>();
+        for (const s of recoveredBranches) {
+          pushUniqueRunRef(refs, seen, group.number, s.lastErr, 'failure');
+          pushUniqueRunRef(refs, seen, group.number, s.sameBranchPass!, 'pass');
         }
-        refs.push(makeRunRef(group.number, lastRunIndex, lastRun, 'pass'));
+        if (refs.length === 0) {
+          const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
+          if (latestErr) {
+            pushUniqueRunRef(refs, seen, group.number, latestErr, 'failure');
+          }
+          if (lastEntry) {
+            pushUniqueRunRef(refs, seen, group.number, lastEntry, 'pass');
+          }
+        }
 
         addGroupFinding(
           makeFinding({
@@ -706,12 +936,41 @@ export function evaluateReviewFindings(
           })
         );
       } else if (recoveredCleanly) {
-        const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
         const refs: FindingEvidenceRef[] = [];
-        if (latestErr) {
-          refs.push(makeRunRef(group.number, latestErr.runIndex, latestErr.run, 'failure'));
+        const seen = new Set<string>();
+        if (group.recoveryBranchComparison === 'same') {
+          const recoveredBranches = branchEvidence.filter((s) => s.sameBranchPass !== null);
+          for (const s of recoveredBranches) {
+            pushUniqueRunRef(refs, seen, group.number, s.lastErr, 'failure');
+            pushUniqueRunRef(refs, seen, group.number, s.sameBranchPass!, 'pass');
+          }
+        } else if (
+          group.recoveryBranchComparison === 'unknown' &&
+          group.recoveryBranchMissingSide === 'both'
+        ) {
+          const latestUnknownErr = unknownErrors[unknownErrors.length - 1] ?? null;
+          const unknownPass = findConfirmingPassForUnknownErrors(
+            ordered,
+            unknownErrors,
+            lastEntry,
+            false
+          );
+          if (latestUnknownErr) {
+            pushUniqueRunRef(refs, seen, group.number, latestUnknownErr, 'failure');
+          }
+          if (unknownPass) {
+            pushUniqueRunRef(refs, seen, group.number, unknownPass, 'pass');
+          }
         }
-        refs.push(makeRunRef(group.number, lastRunIndex, lastRun, 'pass'));
+        if (refs.length === 0) {
+          const latestErr = [...ordered].reverse().find((x) => x.run.status === 'error');
+          if (latestErr) {
+            pushUniqueRunRef(refs, seen, group.number, latestErr, 'failure');
+          }
+          if (lastEntry) {
+            pushUniqueRunRef(refs, seen, group.number, lastEntry, 'pass');
+          }
+        }
         addGroupFinding(
           makeFinding({
             ruleId: 'LN-R03-repeated-failure',
@@ -728,6 +987,7 @@ export function evaluateReviewFindings(
             metrics: {
               failCount: group.failCount,
               matchedErrorCount: group.matchedErrorCount,
+              branchConfirmed: group.recoveryBranchComparison === 'same',
             },
           })
         );
@@ -886,7 +1146,10 @@ export function evaluateReviewFindings(
           tier: 60,
           isOpen: false,
           conditionCode: 'latest_outcome_not_confirmed_pass',
-          reasonCode: 'latest_run_passed_exit_zero',
+          reasonCode:
+            lastRun.statusReason === 'exit_zero'
+              ? 'latest_run_passed_exit_zero'
+              : 'latest_run_passed',
           nextActionCode: 'check_uncommitted_changes_and_coverage',
           evidenceRefs: [makeRunRef(group.number, lastRunIndex, lastRun, 'pass')],
         })
@@ -1336,7 +1599,7 @@ export function renderFindingText(
             statusLabel,
             title: `${label}: branch and commit unknown`,
             condition,
-            whatIsVisible: 'The run exited 0, but no branch or commit metadata was recorded.',
+            whatIsVisible: 'The run passed, but no branch or commit metadata was recorded.',
             whatIsUnknown: 'Which code version this pass applies to.',
             whatToCheck: 'Confirm the active branch, commit, and working tree state before relying on this pass.',
             missingDataNote: 'Needs Git branch and commit SHA metadata on the run record.',
@@ -1393,7 +1656,10 @@ export function renderFindingText(
             statusLabel,
             title: `${label}: recovered after earlier failure`,
             condition,
-            whatIsVisible: 'Earlier failure(s) were followed by a passing run on the same known branch.',
+            whatIsVisible:
+              m.branchConfirmed === false
+                ? 'Earlier failure(s) were followed by a passing run, but missing Git branch metadata prevents proving same-branch recovery.'
+                : 'Earlier failure(s) were followed by a passing run on the same known branch.',
             whatIsUnknown: 'Whether uncommitted local edits remain outside the logs.',
             whatToCheck: 'Confirm applicability to the current commit and working tree.',
             missingDataNote: null,
@@ -1411,7 +1677,7 @@ export function renderFindingText(
       }
       case 'LN-R04-unconfirmed-outcome': {
         const condition =
-          'The latest run must finish with a confirmed passing status (exit 0).';
+          'The latest run must finish with a confirmed passing status.';
         if (finding.reasonCode === 'ambiguous_run_order') {
           return {
             statusLabel,
@@ -1465,10 +1731,10 @@ export function renderFindingText(
             statusLabel,
             title: `${label}: background run has no completion result`,
             condition,
-            whatIsVisible: 'The latest run started in the background without a final exit code in the logs.',
+            whatIsVisible: 'The latest run started in the background without a final completion status in the logs.',
             whatIsUnknown: 'Whether the background job succeeded, failed, or is still running.',
             whatToCheck: 'Check the actual final outcome of the background task (does not mean PASS).',
-            missingDataNote: 'Needs a completion record with exit status for the background task.',
+            missingDataNote: 'Needs a completion record with final status for the background task.',
           };
         }
         if (finding.reasonCode === 'missing_exit_status') {
@@ -1493,12 +1759,23 @@ export function renderFindingText(
             missingDataNote: null,
           };
         }
+        if (finding.reasonCode === 'latest_run_passed_exit_zero') {
+          return {
+            statusLabel,
+            title: `${label}: latest run exited 0`,
+            condition,
+            whatIsVisible: 'The latest recorded run completed with exit code 0.',
+            whatIsUnknown: 'Branch/commit applicability and uncommitted changes are evaluated separately.',
+            whatToCheck: 'Confirm applicability to the target branch and commit.',
+            missingDataNote: null,
+          };
+        }
         return {
           statusLabel,
-          title: `${label}: latest run exited 0`,
+          title: `${label}: latest run completed without tool error`,
           condition,
-          whatIsVisible: 'The latest recorded run completed with exit code 0.',
-          whatIsUnknown: 'Branch/commit applicability and uncommitted changes are evaluated separately.',
+          whatIsVisible: 'The latest recorded run completed without a tool error.',
+          whatIsUnknown: 'Numeric exit code is not recorded separately; branch/commit applicability and uncommitted changes are evaluated separately.',
           whatToCheck: 'Confirm applicability to the target branch and commit.',
           missingDataNote: null,
         };
@@ -1652,7 +1929,7 @@ export function renderFindingText(
           statusLabel,
           title: `${label}: ветка и коммит неизвестны`,
           condition,
-          whatIsVisible: 'Команда завершилась с кодом 0, но ветка и коммит не записаны.',
+          whatIsVisible: 'Запуск прошёл успешно, но ветка и коммит не записаны.',
           whatIsUnknown: 'К какому состоянию кода относится этот успех.',
           whatToCheck: 'Проверьте активную ветку, коммит и рабочее дерево перед опорой на результат.',
           missingDataNote: 'Нужны метаданные ветки Git и SHA коммита в записи запуска.',
@@ -1709,7 +1986,10 @@ export function renderFindingText(
           statusLabel,
           title: `${label}: восстановлено после ошибки`,
           condition,
-          whatIsVisible: 'После более ранней ошибки зафиксирован успешный запуск на той же известной ветке.',
+          whatIsVisible:
+            m.branchConfirmed === false
+              ? 'После более ранних ошибок зафиксирован успешный запуск, но отсутствие метаданных ветки Git не позволяет доказать восстановление на той же ветке.'
+              : 'После более ранней ошибки зафиксирован успешный запуск на той же известной ветке.',
           whatIsUnknown: 'Нет ли незафиксированных локальных правок вне журналов.',
           whatToCheck: 'Проверьте применимость к текущему коммиту и рабочему дереву.',
           missingDataNote: null,
@@ -1726,7 +2006,7 @@ export function renderFindingText(
       };
     }
     case 'LN-R04-unconfirmed-outcome': {
-      const condition = 'Последний запуск должен завершиться подтверждённым успехом (код 0).';
+      const condition = 'Последний запуск должен завершиться подтверждённым успехом.';
       if (finding.reasonCode === 'ambiguous_run_order') {
         return {
           statusLabel,
@@ -1780,10 +2060,10 @@ export function renderFindingText(
           statusLabel,
           title: `${label}: фоновое задание без итогового статуса`,
           condition,
-          whatIsVisible: 'Последний запуск отправлен в фон, но финальный код завершения не записан.',
+          whatIsVisible: 'Последний запуск отправлен в фон, но итоговый статус завершения не записан.',
           whatIsUnknown: 'Завершился ли процесс успехом, ошибкой или продолжает работу.',
           whatToCheck: 'Проверьте фактический итог фоновой задачи (это не означает PASS).',
-          missingDataNote: 'Нужна запись о завершении фоновой задачи с кодом выхода.',
+          missingDataNote: 'Нужна запись о завершении фоновой задачи с итоговым статусом.',
         };
       }
       if (finding.reasonCode === 'missing_exit_status') {
@@ -1808,12 +2088,23 @@ export function renderFindingText(
           missingDataNote: null,
         };
       }
+      if (finding.reasonCode === 'latest_run_passed_exit_zero') {
+        return {
+          statusLabel,
+          title: `${label}: последний запуск завершился с кодом 0`,
+          condition,
+          whatIsVisible: 'Последний запуск в журнале завершился с кодом 0.',
+          whatIsUnknown: 'Применимость к ветке/коммиту и локальные правки оцениваются отдельно.',
+          whatToCheck: 'Проверьте актуальность для целевой ветки и коммита.',
+          missingDataNote: null,
+        };
+      }
       return {
         statusLabel,
-        title: `${label}: последний запуск завершился с кодом 0`,
+        title: `${label}: последний запуск завершился без ошибки инструмента`,
         condition,
-        whatIsVisible: 'Последний запуск в журнале завершился с кодом 0.',
-        whatIsUnknown: 'Применимость к ветке/коммиту и локальные правки оцениваются отдельно.',
+        whatIsVisible: 'Последний запуск в журнале завершился без ошибки инструмента.',
+        whatIsUnknown: 'Числовой код завершения отдельно не записан; применимость к ветке/коммиту и локальные правки оцениваются отдельно.',
         whatToCheck: 'Проверьте актуальность для целевой ветки и коммита.',
         missingDataNote: null,
       };

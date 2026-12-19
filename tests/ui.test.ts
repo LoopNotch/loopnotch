@@ -279,3 +279,15 @@ describe('localizeDiagnosticReasons', () => {
     expect(localizeDiagnosticReasons(diag, 'ru')[0]).toMatch(/не распознан/i);
   });
 });
+
+describe('i18n tool_ok and verifiedCheckUnconfirmedNote wording', () => {
+  it('defines tool_ok without numeric 0 and omits exit-0 claims from verifiedCheckUnconfirmedNote', () => {
+    expect(en.statusReasons.tool_ok).toBeTruthy();
+    expect(ru.statusReasons.tool_ok).toBeTruthy();
+    expect(en.statusReasons.tool_ok).not.toContain('0');
+    expect(ru.statusReasons.tool_ok).not.toContain('0');
+
+    expect(en.caseDetail.verifiedCheckUnconfirmedNote).not.toMatch(/exited\s*0|exit\s*(?:code\s*)?0/i);
+    expect(ru.caseDetail.verifiedCheckUnconfirmedNote).not.toMatch(/с кодом 0|код(?:ом)?(?:\s+завершения)?\s*0/i);
+  });
+});

@@ -2249,4 +2249,56 @@ describe('Codex review 0.5.0 regression tests', () => {
       resultRef: 'Строка 7',
     });
   });
+
+  it('distinguishes Claude tool_ok (is_error: false) from explicit numeric exit_zero in Codex/OpenCode/Antigravity', () => {
+    const claudeOk = [
+      JSON.stringify({
+        sessionId: 'cl-ok',
+        cwd: '/repo',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'pytest -q' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'cl-ok',
+        cwd: '/repo',
+        timestamp: '2026-12-17T10:00:01Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b1', is_error: false, content: '3 passed' }] },
+      }),
+    ].join('\n');
+    const clParsed = parseLogContent(claudeOk, 1, 'claude-ok.jsonl');
+    expect(clParsed.events[0]).toMatchObject({
+      status: 'ok',
+      ok: true,
+      statusReason: 'tool_ok',
+    });
+    expect(clParsed.events[0]?.statusReason).not.toBe('exit_zero');
+
+    const codexZero = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-0', cwd: '/repo' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c0', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c0', output: JSON.stringify({ output: 'ok', metadata: { exit_code: 0 } }) } }),
+    ].join('\n');
+    expect(parseLogContent(codexZero, 1, 'codex-0.jsonl').events[0]?.statusReason).toBe('exit_zero');
+
+    const opZero = JSON.stringify({
+      info: { id: 'op-0', directory: '/repo' },
+      messages: [
+        {
+          info: { role: 'assistant', time: { created: 1_700_000_000_000 } },
+          parts: [
+            { type: 'tool', tool: 'shell', callID: 'p0', state: { status: 'completed', metadata: { exit: 0 }, output: 'ok', input: { command: 'pytest -q' } } },
+          ],
+        },
+      ],
+    });
+    expect(parseLogContent(opZero, 1, 'op-0.json').events[0]?.statusReason).toBe('exit_zero');
+
+    const agZero = [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-17T10:00:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest -q', Cwd: '/repo' } }] }),
+      JSON.stringify({ step_index: 2, type: 'RUN_COMMAND', status: 'DONE', created_at: '2026-12-17T10:00:01Z', content: 'Command exited with code 0.\n\nCommand output:\nok' }),
+    ].join('\n');
+    expect(parseLogContent(agZero, 1, 'ag-0.jsonl').events[0]?.statusReason).toBe('exit_zero');
+  });
 });

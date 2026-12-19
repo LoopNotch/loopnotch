@@ -6,6 +6,7 @@ import { APP_VERSION } from '../version';
 export const STATUS_REASONS_EN: Record<StatusReason, string> = {
   exit_zero: 'exit code 0',
   exit_nonzero: 'non-zero exit code',
+  tool_ok: 'completed without tool error',
   tool_error: 'tool error',
   missing_status: 'status missing',
   background_running: 'background process',
@@ -236,7 +237,7 @@ export const en: Dictionary = {
     verifiedCheckDifferentCommit: 'Different commit — relevance unconfirmed',
     verifiedCheckRelevanceUnconfirmed: 'Relevance unconfirmed',
     verifiedCheckUnconfirmedNote:
-      'The command exited 0, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
+      'The command passed, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
     commandPrefix: 'Command',
     startedPrefix: 'Started',
     completedPrefix: 'Completed',

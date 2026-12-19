@@ -733,3 +733,359 @@ describe('LoopNotch 0.5.0 verifiable rules (LN-R01..LN-R04), order invariance, s
     expect(qRu.whatIsVisible).toContain('только для этих записанных запросов');
   });
 });
+
+describe('LoopNotch 0.5.0 r3 evidence integrity (recovery refs & exit code 0 honesty)', () => {
+  const EXIT_ZERO_EN_RE = /\b(?:exit\s*(?:code\s*)?0|exited\s*(?:with\s*(?:code\s*)?)?0)\b/i;
+  const EXIT_ZERO_RU_RE = /код(?:ом)?(?:\s+завершения)?\s*0\b/i;
+
+  function expectNoExitZeroClaims(text: string, locale: 'en' | 'ru', context: string) {
+    if (locale === 'en') {
+      expect(text, context).not.toMatch(EXIT_ZERO_EN_RE);
+    } else {
+      expect(text, context).not.toMatch(EXIT_ZERO_RU_RE);
+    }
+  }
+
+  function claudeBash(
+    sessionId: string,
+    callId: string,
+    isError: boolean | undefined,
+    content: string,
+    ts: { start: string; end: string },
+    gitBranch?: string | null,
+    cmd = 'dotnet test --project Example.Tests'
+  ): string {
+    const meta = gitBranch === undefined ? {} : { gitBranch };
+    const result: { is_error?: boolean; content: string } = { content };
+    if (isError !== undefined) result.is_error = isError;
+    return [
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        ...meta,
+        timestamp: ts.start,
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: callId, name: 'Bash', input: { command: cmd } }],
+        },
+      }),
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        ...meta,
+        timestamp: ts.end,
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: callId, ...result }],
+        },
+      }),
+    ].join('\n');
+  }
+
+  it('Issue 1: two-passes points LN-R01 to confirming PASS A (L3), keeping group.last as PASS B (L5)', () => {
+    const raw = [
+      claudeBash('s0', 't0', true, '1 failed', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', false, '1 passed', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/a'),
+      claudeBash('s2', 't2', false, '1 passed', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/b'),
+    ].join('\n');
+    const parsed = parseLogContent(raw, 1, 'two-passes.jsonl', 0, 'en');
+    const report = analyze(parsed.events);
+    const group = report.groups[0]!;
+    expect(group.runs).toHaveLength(3);
+    expect(group.last.callRef).toBe('Строка 5');
+    expect(group.last.gitBranch).toBe('feat/b');
+
+    const ev = evaluateReviewFindings(report);
+    const r01 = ev.findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(r01.status).toBe('not_found');
+    expect(r01.isOpen).toBe(false);
+    expect(r01.reasonCode).toBe('same_branch_recovery_observed');
+    expect(r01.evidenceRefs.map((r) => ({ runIndex: r.runIndex, callRef: r.callRef, role: r.role }))).toEqual([
+      { runIndex: 0, callRef: 'Строка 1', role: 'failure' },
+      { runIndex: 1, callRef: 'Строка 3', role: 'pass' },
+    ]);
+  });
+
+  it('Issue 1: multiple, two-fail, and no-meta emit exact confirming evidence refs', () => {
+    const multipleRaw = [
+      claudeBash('s0', 't0', true, '1 failed', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', false, '1 passed', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/b'),
+      claudeBash('s2', 't2', false, '1 passed', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/a'),
+    ].join('\n');
+    const multipleEv = evaluateReviewFindings(analyze(parseLogContent(multipleRaw, 1, 'multiple.jsonl').events));
+    const multipleR01 = multipleEv.findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(multipleR01.reasonCode).toBe('same_branch_recovery_observed');
+    expect(multipleR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 5', role: 'pass' },
+    ]);
+
+    const twoFailRaw = [
+      claudeBash('s0', 't0', true, '1 failed', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', true, '1 failed', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/b'),
+      claudeBash('s2', 't2', false, '1 passed', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/a'),
+    ].join('\n');
+    const twoFailEv = evaluateReviewFindings(analyze(parseLogContent(twoFailRaw, 1, 'two-fail.jsonl').events));
+    const twoFailR01 = twoFailEv.findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(twoFailR01.reasonCode).toBe('pass_on_different_branch');
+    expect(twoFailR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 3', role: 'failure' },
+      { callRef: 'Строка 5', role: 'pass' },
+    ]);
+
+    const noMetaRaw = [
+      claudeBash('s0', 't0', true, '1 failed', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, null),
+      claudeBash('s1', 't1', false, '1 passed', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, null),
+    ].join('\n');
+    const noMetaEv = evaluateReviewFindings(analyze(parseLogContent(noMetaRaw, 1, 'no-meta.jsonl').events));
+    const noMetaR01 = noMetaEv.findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(noMetaR01.status).toBe('insufficient_data');
+    expect(noMetaR01.isOpen).toBe(false);
+    expect(noMetaR01.reasonCode).toBe('both_branches_unknown');
+    expect(noMetaR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 3', role: 'pass' },
+    ]);
+  });
+
+  it('Issue 1: multi-branch full recovery pairs each failing branch with its own pass and omits unrelated later pass', () => {
+    const raw = [
+      claudeBash('s0', 't0', true, 'fail a', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', true, 'fail b', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/b'),
+      claudeBash('s2', 't2', false, 'pass a', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/a'),
+      claudeBash('s3', 't3', false, 'pass b', { start: '2026-12-17T10:03:00Z', end: '2026-12-17T10:03:00Z' }, 'feat/b'),
+      claudeBash('s4', 't4', false, 'pass c', { start: '2026-12-17T10:04:00Z', end: '2026-12-17T10:04:00Z' }, 'feat/c'),
+    ].join('\n');
+    const report = analyze(parseLogContent(raw, 1, 'multi-full.jsonl').events);
+    const group = report.groups[0]!;
+    const r01 = evaluateReviewFindings(report).findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(r01.reasonCode).toBe('same_branch_recovery_observed');
+    expect(r01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 5', role: 'pass' },
+      { callRef: 'Строка 3', role: 'failure' },
+      { callRef: 'Строка 7', role: 'pass' },
+    ]);
+    expect(r01.evidenceRefs.some((r) => r.callRef === 'Строка 9')).toBe(false);
+    // Verify zero cross-branch pairs
+    for (let i = 0; i < r01.evidenceRefs.length; i += 2) {
+      const failBranch = group.runs[r01.evidenceRefs[i]!.runIndex!]!.gitBranch;
+      const passBranch = group.runs[r01.evidenceRefs[i + 1]!.runIndex!]!.gitBranch;
+      expect(failBranch).toBe(passBranch);
+    }
+  });
+
+  it('Issue 1: intermediate unknown-branch PASS, multi-branch pass/error unknown, and same-session equal-timestamp tie-break', () => {
+    // Intermediate unknown-branch PASS followed by later different-branch PASS
+    const interRaw = [
+      claudeBash('s0', 't0', true, 'fail a', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', false, 'pass null', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, null),
+      claudeBash('s2', 't2', false, 'pass b', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/b'),
+    ].join('\n');
+    const interReport = analyze(parseLogContent(interRaw, 1, 'inter.jsonl').events);
+    expect(interReport.groups[0]!.last.callRef).toBe('Строка 5');
+    expect(interReport.groups[0]!.last.gitBranch).toBe('feat/b');
+    const interR01 = evaluateReviewFindings(interReport).findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(interR01.reasonCode).toBe('pass_branch_unknown');
+    expect(interR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 3', role: 'pass' },
+    ]);
+
+    // Multi-branch pass_branch_unknown: FAIL A [L1], PASS null [L3], FAIL C [L5], PASS C [L7]
+    const multiPassUnkRaw = [
+      claudeBash('s0', 't0', true, 'fail a', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', false, 'pass null', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, null),
+      claudeBash('s2', 't2', true, 'fail c', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/c'),
+      claudeBash('s3', 't3', false, 'pass c', { start: '2026-12-17T10:03:00Z', end: '2026-12-17T10:03:00Z' }, 'feat/c'),
+    ].join('\n');
+    const multiPassUnkR01 = evaluateReviewFindings(
+      analyze(parseLogContent(multiPassUnkRaw, 1, 'multi-pass-unk.jsonl').events)
+    ).findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(multiPassUnkR01.reasonCode).toBe('pass_branch_unknown');
+    expect(multiPassUnkR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 3', role: 'pass' },
+    ]);
+
+    // Multi-branch error_branch_unknown: FAIL null [L1], FAIL A [L3], PASS A [L5]
+    const multiErrUnkRaw = [
+      claudeBash('s0', 't0', true, 'fail null', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, null),
+      claudeBash('s1', 't1', true, 'fail a', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/a'),
+      claudeBash('s2', 't2', false, 'pass a', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/a'),
+    ].join('\n');
+    const multiErrUnkR01 = evaluateReviewFindings(
+      analyze(parseLogContent(multiErrUnkRaw, 1, 'multi-err-unk.jsonl').events)
+    ).findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(multiErrUnkR01.reasonCode).toBe('error_branch_unknown');
+    expect(multiErrUnkR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 5', role: 'pass' },
+    ]);
+
+    // Same-session equal-timestamp proven order (reversed callIds to verify order keys, not lexicographic callId)
+    const eqTsRaw = [
+      claudeBash('same-s', 'zzz-fail', true, 'fail a', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('same-s', 'aaa-pass', false, 'pass a', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('other-s', 'bbb-pass', false, 'pass b', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/b'),
+    ].join('\n');
+    const eqTsR01 = evaluateReviewFindings(
+      analyze(parseLogContent(eqTsRaw, 1, 'eq-ts.jsonl').events)
+    ).findings.find((f) => f.ruleId === 'LN-R01-branch-verification')!;
+    expect(eqTsR01.reasonCode).toBe('same_branch_recovery_observed');
+    expect(eqTsR01.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 1', role: 'failure' },
+      { callRef: 'Строка 3', role: 'pass' },
+    ]);
+  });
+
+  it('Issue 1: LN-R03 resolved_after_failure points to PASS A (not PASS B) and qualifies missing branch metadata', () => {
+    const sameBranchRaw = [
+      claudeBash('s0', 't0', true, 'same error', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, 'feat/a'),
+      claudeBash('s1', 't1', true, 'same error', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, 'feat/a'),
+      claudeBash('s2', 't2', false, '1 passed', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, 'feat/a'),
+      claudeBash('s3', 't3', false, '1 passed', { start: '2026-12-17T10:03:00Z', end: '2026-12-17T10:03:00Z' }, 'feat/b'),
+    ].join('\n');
+    const sameR03 = evaluateReviewFindings(
+      analyze(parseLogContent(sameBranchRaw, 1, 'r03-same.jsonl').events)
+    ).findings.find((f) => f.ruleId === 'LN-R03-repeated-failure')!;
+    expect(sameR03.reasonCode).toBe('resolved_after_failure');
+    expect(sameR03.metrics.branchConfirmed).toBe(true);
+    expect(sameR03.evidenceRefs.map((r) => ({ callRef: r.callRef, role: r.role }))).toEqual([
+      { callRef: 'Строка 3', role: 'failure' },
+      { callRef: 'Строка 5', role: 'pass' },
+    ]);
+
+    const noMetaRaw = [
+      claudeBash('s0', 't0', true, 'same error', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:00Z' }, null),
+      claudeBash('s1', 't1', true, 'same error', { start: '2026-12-17T10:01:00Z', end: '2026-12-17T10:01:00Z' }, null),
+      claudeBash('s2', 't2', false, '1 passed', { start: '2026-12-17T10:02:00Z', end: '2026-12-17T10:02:00Z' }, null),
+    ].join('\n');
+    const noMetaR03 = evaluateReviewFindings(
+      analyze(parseLogContent(noMetaRaw, 1, 'r03-nometa.jsonl').events)
+    ).findings.find((f) => f.ruleId === 'LN-R03-repeated-failure')!;
+    expect(noMetaR03.reasonCode).toBe('resolved_after_failure');
+    expect(noMetaR03.metrics.branchConfirmed).toBe(false);
+    expect(renderFindingText(noMetaR03, 'en').whatIsVisible).toBe(
+      'Earlier failure(s) were followed by a passing run, but missing Git branch metadata prevents proving same-branch recovery.'
+    );
+    expect(renderFindingText(noMetaR03, 'ru').whatIsVisible).toBe(
+      'После более ранних ошибок зафиксирован успешный запуск, но отсутствие метаданных ветки Git не позволяет доказать восстановление на той же ветке.'
+    );
+  });
+
+  it('Issue 2: covers all 5 exit-code control cases in EN and RU', () => {
+    // 1. Explicit numeric exit code 0 (Codex / OpenCode / Antigravity)
+    const codexZero = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-0', cwd: '/work/example', git: { branch: 'feat/a' } } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c0', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c0', output: JSON.stringify({ output: 'ok', metadata: { exit_code: 0 } }) } }),
+    ].join('\n');
+    const opZero = JSON.stringify({
+      info: { id: 'op-0', directory: '/work/example' },
+      messages: [
+        {
+          info: { role: 'assistant', time: { created: 1_700_000_000_000 } },
+          parts: [
+            {
+              type: 'tool',
+              tool: 'shell',
+              callID: 'op0',
+              state: { status: 'completed', metadata: { exit: 0 }, output: 'ok', input: { command: 'pytest -q' } },
+            },
+          ],
+        },
+      ],
+    });
+    const agZero = [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-17T10:00:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest -q', Cwd: '/work/example' } }] }),
+      JSON.stringify({ step_index: 2, type: 'RUN_COMMAND', status: 'DONE', created_at: '2026-12-17T10:00:01Z', content: 'Command exited with code 0.\n\nCommand output:\nok' }),
+    ].join('\n');
+    for (const [label, raw] of [['codex', codexZero], ['opencode', opZero], ['antigravity', agZero]] as const) {
+      const parsed = parseLogContent(raw, 1, `${label}.jsonl`);
+      expect(parsed.events[0]!.status, label).toBe('ok');
+      expect(parsed.events[0]!.statusReason, label).toBe('exit_zero');
+      const r04 = evaluateReviewFindings(analyze(parsed.events)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+      expect(r04.reasonCode, label).toBe('latest_run_passed_exit_zero');
+      expect(renderFindingText(r04, 'en').whatIsVisible, label).toContain('exit code 0');
+      expect(renderFindingText(r04, 'ru').whatIsVisible, label).toContain('с кодом 0');
+    }
+
+    // 2. Non-zero numeric exit code (Codex exit_code: 1)
+    const codexFail = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-1', cwd: '/work/example', git: { branch: 'feat/a' } } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ output: '1 failed', metadata: { exit_code: 1 } }) } }),
+    ].join('\n');
+    const codexFailParsed = parseLogContent(codexFail, 1, 'codex-fail.jsonl');
+    expect(codexFailParsed.events[0]!.status).toBe('error');
+    expect(codexFailParsed.events[0]!.statusReason).toBe('exit_nonzero');
+    const codexFailR04 = evaluateReviewFindings(analyze(codexFailParsed.events)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(codexFailR04.isOpen).toBe(true);
+    expect(codexFailR04.status).toBe('observed');
+    for (const locale of ['en', 'ru'] as const) {
+      const t = renderFindingText(codexFailR04, locale);
+      for (const field of [t.title, t.condition, t.whatIsVisible, t.whatIsUnknown, t.whatToCheck]) {
+        expectNoExitZeroClaims(field, locale, `codex-fail ${locale}`);
+      }
+    }
+
+    // 3. Claude Code is_error: false without numeric exit code
+    const claudeOkRaw = claudeBash('c-ok', 't0', false, '1 passed', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:01Z' }, null);
+    const claudeOkParsed = parseLogContent(claudeOkRaw, 1, 'claude-ok.jsonl');
+    expect(claudeOkParsed.events[0]!.status).toBe('ok');
+    expect(claudeOkParsed.events[0]!.ok).toBe(true);
+    expect(claudeOkParsed.events[0]!.statusReason).toBe('tool_ok');
+    const claudeOkEv = evaluateReviewFindings(analyze(claudeOkParsed.events));
+    const claudeOkR04 = claudeOkEv.findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    const claudeOkR02 = claudeOkEv.findings.find((f) => f.ruleId === 'LN-R02-commit-applicability')!;
+    expect(claudeOkR04.reasonCode).toBe('latest_run_passed');
+    expect(claudeOkR02.reasonCode).toBe('version_metadata_missing');
+    for (const locale of ['en', 'ru'] as const) {
+      for (const finding of [claudeOkR04, claudeOkR02]) {
+        const rendered = renderFindingText(finding, locale);
+        for (const field of [rendered.title, rendered.condition, rendered.whatIsVisible, rendered.whatIsUnknown, rendered.whatToCheck]) {
+          expectNoExitZeroClaims(field, locale, `${finding.ruleId} ${locale}`);
+        }
+      }
+    }
+
+    // 4. Missing status (Claude without is_error, Codex without exit code)
+    const claudeMissing = claudeBash('c-miss', 't0', undefined, 'some output', { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:01Z' }, 'feat/a');
+    const codexMissing = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-miss', cwd: '/work/example' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'cm', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'cm', output: 'unavailable' } }),
+    ].join('\n');
+    for (const [label, raw] of [['claude-missing', claudeMissing], ['codex-missing', codexMissing]] as const) {
+      const parsed = parseLogContent(raw, 1, `${label}.jsonl`);
+      expect(parsed.events[0]!.status, label).toBe('unknown');
+      expect(parsed.events[0]!.statusReason, label).toBe('missing_status');
+      const r04 = evaluateReviewFindings(analyze(parsed.events)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+      expect(r04.isOpen, label).toBe(true);
+      expect(r04.reasonCode, label).toBe('missing_exit_status');
+    }
+
+    // 5. External receipt (mcp__pilot__run with is_error: false and job j1 queued)
+    const extRaw = claudePair(
+      'ext-s',
+      'ext0',
+      'mcp__pilot__run',
+      { command: ['pytest', '-q'] },
+      { is_error: false, content: 'job j1 queued' },
+      { start: '2026-12-17T10:00:00Z', end: '2026-12-17T10:00:01Z' },
+      { gitBranch: 'feat/a' }
+    );
+    const extParsed = parseLogContent(extRaw, 1, 'ext.jsonl');
+    expect(extParsed.events).toHaveLength(0);
+    expect(extParsed.externalCandidates).toHaveLength(1);
+    expect(extParsed.externalCandidates[0]!.outcome).toBe('queued');
+    const extEv = evaluateReviewFindings(analyze(extParsed.events), { externalCandidates: extParsed.externalCandidates });
+    expect(extEv.externalFindings).toHaveLength(1);
+    expect(extEv.externalFindings[0]!.ruleId).toBe('LN-R05-external-unconfirmed');
+    expect(extEv.externalFindings[0]!.isOpen).toBe(true);
+    expect(extEv.externalFindings[0]!.status).toBe('insufficient_data');
+  });
+});

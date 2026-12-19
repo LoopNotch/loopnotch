@@ -338,6 +338,9 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
             : `The latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference can be confirmed.`;
         }
         if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
+          if (c.hasMixedBranches) {
+            return `After the failure, a subsequent run passed on that same branch, and the latest run in ${c.lastAgent} passed.`;
+          }
           return `The latest run in ${c.lastAgent} passed on the same branch.`;
         }
         return `The latest run in ${c.lastAgent} passed.`;
@@ -360,6 +363,9 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
           : `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку предыдущего запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток.`;
       }
       if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
+        if (c.hasMixedBranches) {
+          return `После ошибки зафиксирован успешный запуск на той же ветке, и последний запуск в ${c.lastAgent} прошёл успешно.`;
+        }
         return `Последний запуск в ${c.lastAgent} прошёл успешно на той же ветке.`;
       }
       return `Последний запуск в ${c.lastAgent} прошёл успешно.`;
@@ -944,7 +950,7 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
       riskLines.push(
         c.recoveryBranchMissingSide === 'pass'
           ? locale === 'en'
-            ? `- ${c.safeLabel}: latest run passed, but its branch could not be determined — neither branch match nor difference with the failing run can be confirmed.`
+            ? `- ${c.safeLabel}: a subsequent passing run lacked branch metadata (branch could not be determined) — neither branch match nor difference with the failing run can be confirmed.`
             : `- ${c.safeLabel}: последний запуск прошёл успешно, но ветку успешного запуска установить нельзя — ни совпадение, ни различие с веткой ошибки не подтверждено.`
           : locale === 'en'
             ? `- ${c.safeLabel}: latest run passed, but the branch of the earlier failing run could not be determined — neither branch match nor difference can be confirmed.`
@@ -1272,7 +1278,7 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       if (hasUnknownRecoveryBranch(c)) {
         return c.recoveryBranchMissingSide === 'pass'
           ? locale === 'en'
-            ? `- ${c.safeLabel}: ${errDetail}; latest run in ${c.lastAgent} passed, but its branch could not be determined (missing branch metadata), so neither branch match nor difference with the failing run can be confirmed.`
+            ? `- ${c.safeLabel}: ${errDetail}; a subsequent passing run lacked branch metadata (branch could not be determined), so neither branch match nor difference with the failing run can be confirmed.`
             : `- ${c.safeLabel}: ${errDetail}; последний запуск в ${c.lastAgent} прошёл успешно, но ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому ни совпадение, ни различие с веткой ошибки не подтверждено.`
           : locale === 'en'
             ? `- ${c.safeLabel}: ${errDetail}; latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata), so neither branch match nor difference can be confirmed.`

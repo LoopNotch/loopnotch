@@ -127,7 +127,7 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
     raw.status ?? (ok === true ? 'ok' : ok === false ? 'error' : 'unknown');
   const statusReason: StatusReason =
     raw.statusReason ??
-    (ok === true ? 'exit_zero' : ok === false ? 'exit_nonzero' : 'missing_status');
+    (ok === true ? 'tool_ok' : ok === false ? 'tool_error' : 'missing_status');
   const startedAt = raw.startedAt ?? raw.t;
   const ev: RunEvent = {
     agent: (raw.agent ?? 'Codex') as AgentName,

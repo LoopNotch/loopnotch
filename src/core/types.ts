@@ -13,6 +13,7 @@ export type RunStatus = 'ok' | 'error' | 'unknown' | 'canceled';
 export type StatusReason =
   | 'exit_zero'
   | 'exit_nonzero'
+  | 'tool_ok'
   | 'tool_error'
   | 'missing_status'
   | 'background_running'

@@ -850,4 +850,154 @@ function claudeLine(sessionId, cwd, gitBranch, timestamp, role, content) {
   assert.equal(mixedEval.externalCandidateCount, 2);
 }
 
-console.log('48 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions)');
+// --- LoopNotch 0.5.0 r3 evidence integrity checks ---
+// 32. Issue 1: recovery evidence refs (two-passes, multiple, two-fail, no-meta, intermediate unknown-branch PASS)
+{
+  const mkBash = (sid, cid, branch, isError, content, ts) => [
+    claudeLine(sid, '/work/example', branch, ts, 'assistant', [{ type: 'tool_use', id: cid, name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine(sid, '/work/example', branch, ts, 'user', [{ type: 'tool_result', tool_use_id: cid, ...(isError === undefined ? {} : { is_error: isError }), content }]),
+  ].join('\n');
+
+  const twoPasses = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/a', false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const tpRep = engine.analyze(engine.parseLogContent(twoPasses, 1, 'two-passes.jsonl').events);
+  assert.equal(tpRep.groups[0].runs.length, 3);
+  assert.equal(tpRep.groups[0].last.callRef, 'Строка 5');
+  assert.equal(tpRep.groups[0].last.gitBranch, 'feat/b');
+  const tpR01 = engine.evaluateReviewFindings(tpRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(tpR01.reasonCode, 'same_branch_recovery_observed');
+  assert.deepEqual(tpR01.evidenceRefs.map((r) => [r.runIndex, r.callRef, r.role]), [
+    [0, 'Строка 1', 'failure'],
+    [1, 'Строка 3', 'pass'],
+  ]);
+
+  const multiple = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/b', false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/a', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const mR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(multiple, 1, 'multiple.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.deepEqual(mR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 5', 'pass'],
+  ]);
+
+  const twoFail = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/b', true, '1 failed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/a', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const tfR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(twoFail, 1, 'two-fail.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(tfR01.reasonCode, 'pass_on_different_branch');
+  assert.deepEqual(tfR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 3', 'failure'],
+    ['Строка 5', 'pass'],
+  ]);
+
+  const noMeta = [
+    mkBash('s0', 't0', null, true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+  ].join('\n');
+  const nmR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(noMeta, 1, 'no-meta.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(nmR01.status, 'insufficient_data');
+  assert.equal(nmR01.isOpen, false);
+  assert.equal(nmR01.reasonCode, 'both_branches_unknown');
+  assert.deepEqual(nmR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+
+  const interUnknown = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const iuRep = engine.analyze(engine.parseLogContent(interUnknown, 1, 'inter.jsonl').events);
+  assert.equal(iuRep.groups[0].last.callRef, 'Строка 5');
+  const iuR01 = engine.evaluateReviewFindings(iuRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(iuR01.reasonCode, 'pass_branch_unknown');
+  assert.deepEqual(iuR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+}
+
+// 33. Issue 2: 5 exit-code control cases in CJS engine
+{
+  // Explicit numeric exit code 0 (Codex)
+  const codexZero = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-0', cwd: '/work/example' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c0', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c0', output: JSON.stringify({ output: 'ok', metadata: { exit_code: 0 } }) } }),
+  ].join('\n');
+  const czEv = engine.parseLogContent(codexZero, 1, 'cx0.jsonl').events;
+  assert.equal(czEv[0].statusReason, 'exit_zero');
+  const czR04 = engine.evaluateReviewFindings(engine.analyze(czEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(czR04.reasonCode, 'latest_run_passed_exit_zero');
+  assert.ok(engine.renderFindingText(czR04, 'en').whatIsVisible.includes('exit code 0'));
+  assert.ok(engine.renderFindingText(czR04, 'ru').whatIsVisible.includes('с кодом 0'));
+
+  // Non-zero exit code (Codex)
+  const codexFail = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-1', cwd: '/work/example' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ output: '1 failed', metadata: { exit_code: 1 } }) } }),
+  ].join('\n');
+  const cfEv = engine.parseLogContent(codexFail, 1, 'cx1.jsonl').events;
+  assert.equal(cfEv[0].status, 'error');
+  assert.equal(cfEv[0].statusReason, 'exit_nonzero');
+  const cfR04 = engine.evaluateReviewFindings(engine.analyze(cfEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(cfR04.isOpen, true);
+  assert.equal(cfR04.status, 'observed');
+
+  // Claude is_error: false -> tool_ok + neutral EN/RU wording
+  const clOk = [
+    claudeLine('cl-ok', '/work/example', null, '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('cl-ok', '/work/example', null, '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const clOkEv = engine.parseLogContent(clOk, 1, 'cl-ok.jsonl').events;
+  assert.equal(clOkEv[0].status, 'ok');
+  assert.equal(clOkEv[0].statusReason, 'tool_ok');
+  const clOkFindings = engine.evaluateReviewFindings(engine.analyze(clOkEv)).findings;
+  const clOkR04 = clOkFindings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  const clOkR02 = clOkFindings.find((f) => f.ruleId === 'LN-R02-commit-applicability');
+  assert.equal(clOkR04.reasonCode, 'latest_run_passed');
+  for (const f of [clOkR04, clOkR02]) {
+    assert.ok(!/\b(?:exit\s*(?:code\s*)?0|exited\s*(?:with\s*(?:code\s*)?)?0)\b/i.test(JSON.stringify(engine.renderFindingText(f, 'en'))));
+    assert.ok(!/код(?:ом)?(?:\s+завершения)?\s*0\b/i.test(JSON.stringify(engine.renderFindingText(f, 'ru'))));
+  }
+
+  // Missing status
+  const clMiss = [
+    claudeLine('cl-m', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('cl-m', '/work/example', 'feat/a', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', content: 'output' }]),
+  ].join('\n');
+  const clMissEv = engine.parseLogContent(clMiss, 1, 'cl-m.jsonl').events;
+  assert.equal(clMissEv[0].status, 'unknown');
+  assert.equal(clMissEv[0].statusReason, 'missing_status');
+  const clMissR04 = engine.evaluateReviewFindings(engine.analyze(clMissEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(clMissR04.isOpen, true);
+  assert.equal(clMissR04.reasonCode, 'missing_exit_status');
+
+  // External queued receipt
+  const extQueued = [
+    claudeLine('ext-s', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'mcp__pilot__run', input: { command: ['pytest', '-q'] } }]),
+    claudeLine('ext-s', '/work/example', 'feat/a', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: false, content: 'job j1 queued' }]),
+  ].join('\n');
+  const extParsed = engine.parseLogContent(extQueued, 1, 'ext.jsonl');
+  assert.equal(extParsed.events.length, 0);
+  assert.equal(extParsed.externalCandidates.length, 1);
+  assert.equal(extParsed.externalCandidates[0].outcome, 'queued');
+  const extEval = engine.evaluateReviewFindings(engine.analyze([]), { externalCandidates: extParsed.externalCandidates });
+  assert.equal(extEval.externalFindings.length, 1);
+  assert.equal(extEval.externalFindings[0].ruleId, 'LN-R05-external-unconfirmed');
+  assert.equal(extEval.externalFindings[0].isOpen, true);
+}
+
+console.log('50 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity)');

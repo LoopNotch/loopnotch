@@ -1102,4 +1102,64 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
     expect(mixedRu).toContain('1 ошибка отправки (отклонено, не передано на выполнение)');
     expect(mixedRu).toContain('1 в очереди/без подтверждённого результата');
   });
+
+  it('r3: qualifies two-passes handoff without claiming latest run was on failing branch or exit code 0, and clarifies intermediate pass_branch_unknown', () => {
+    const claudeLine = (sessionId: string, callId: string, gitBranch: string | null, isError: boolean, content: string, ts: string) => [
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        gitBranch,
+        timestamp: ts,
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: callId, name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        gitBranch,
+        timestamp: ts,
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, is_error: isError, content }] },
+      }),
+    ].join('\n');
+
+    const twoPassesRaw = [
+      claudeLine('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+      claudeLine('s1', 't1', 'feat/a', false, '1 passed', '2026-12-17T10:01:00Z'),
+      claudeLine('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+    ].join('\n');
+    const twoPassesRep = analyze(parseLogContent(twoPassesRaw, 1, 'two-passes.jsonl').events);
+    const twoPassesGroup = twoPassesRep.groups[0]!;
+
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      const enText = buildCaseHandoff(twoPassesGroup, preset, { locale: 'en' }).text;
+      const ruText = buildCaseHandoff(twoPassesGroup, preset, { locale: 'ru' }).text;
+      expect(enText).not.toMatch(/latest run in .* passed on the same branch/i);
+      expect(ruText).not.toMatch(/Последний запуск в .* прошёл успешно на той же ветке/i);
+      expect(enText).not.toMatch(/\b(?:exit\s*(?:code\s*)?0|exited\s*(?:with\s*(?:code\s*)?)?0)\b/i);
+      expect(ruText).not.toMatch(/код(?:ом)?(?:\s+завершения)?\s*0\b/i);
+      if (preset === 'brief') {
+        expect(enText).toContain('After the failure, a subsequent run passed on that same branch, and the latest run in Claude Code passed.');
+        expect(ruText).toContain('После ошибки зафиксирован успешный запуск на той же ветке, и последний запуск в Claude Code прошёл успешно.');
+      }
+    }
+
+    // Intermediate unknown-branch PASS followed by later different-branch PASS
+    const interRaw = [
+      claudeLine('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+      claudeLine('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+      claudeLine('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+    ].join('\n');
+    const interRep = analyze(parseLogContent(interRaw, 1, 'inter.jsonl').events);
+    const interGroup = interRep.groups[0]!;
+    const interSel = getDefaultSelection(interRep);
+    for (const preset of ['checklist', 'continuation_prompt'] as const) {
+      const enCase = buildCaseHandoff(interGroup, preset, { locale: 'en' }).text;
+      const enRep = buildReportHandoff(interRep, interSel, preset, { locale: 'en' }).text;
+      for (const text of [enCase, enRep]) {
+        expect(text).not.toContain('latest run passed, but its branch could not be determined');
+        expect(text).toContain('a subsequent passing run lacked branch metadata (branch could not be determined)');
+      }
+    }
+  });
 });

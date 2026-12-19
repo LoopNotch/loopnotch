@@ -441,7 +441,7 @@ export function createClaudeParser(
             ok = false;
           } else if (item.is_error === false) {
             status = 'ok';
-            statusReason = 'exit_zero';
+            statusReason = 'tool_ok';
             ok = true;
           } else {
             status = 'unknown';
