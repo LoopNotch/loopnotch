@@ -577,6 +577,15 @@ function renderSingleCrossBranchBrief(c: SafeCaseFact, locale: Locale): string[]
   return [firstParts.join(' '), secondPara];
 }
 
+function externalCallsNote(count: number | undefined, locale: Locale): string {
+  const n = Math.max(0, Math.trunc(count ?? 0));
+  if (n === 0) return '';
+  if (locale === 'en') {
+    return `Also recorded ${n} external run ${n === 1 ? 'request' : 'requests'} without confirmed completion results (queued receipt does not prove PASS/FAIL or working directory).`;
+  }
+  return `Дополнительно зафиксировано ${n} ${pluralRu(n, 'запрос', 'запроса', 'запросов')} внешнего запуска без подтверждённого результата (квитанция о постановке в очередь не доказывает PASS/FAIL или рабочий каталог).`;
+}
+
 function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
   const paragraphs: string[] = [];
 
@@ -601,6 +610,8 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
     const c = bundle.cases[0]!;
     if (c.successOnDifferentBranch) {
       paragraphs.push(...renderSingleCrossBranchBrief(c, locale));
+      const extNote = externalCallsNote(bundle.externalCandidateCount, locale);
+      if (extNote) paragraphs.push(extNote);
       return paragraphs.join('\n\n');
     }
 
@@ -632,6 +643,8 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
         : 'По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева.'
     );
     sentences.push(buildCaseRecommendation(c, locale));
+    const extNote = externalCallsNote(bundle.externalCandidateCount, locale);
+    if (extNote) sentences.push(extNote);
     paragraphs.push(sentences.join(' '));
     return paragraphs.join('\n\n');
   }
@@ -708,6 +721,11 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
         ? 'These logs cannot confirm the state of the entire task or current working tree. Before re-running, inspect changes in related files and avoid repeating previously failing steps unchanged.'
         : 'По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева. Перед повторным запуском проверь изменения в связанных файлах и не повторяй без изменений шаги, которые уже завершались ошибкой.'
     );
+  }
+
+  const extNote = externalCallsNote(bundle.externalCandidateCount, locale);
+  if (extNote) {
+    paragraphs.push(extNote);
   }
 
   return paragraphs.join('\n\n');
@@ -900,6 +918,10 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
         : '- Вручную объединены записи из разных проектов.'
     );
   }
+  const extNoteChecklist = externalCallsNote(bundle.externalCandidateCount, locale);
+  if (extNoteChecklist) {
+    riskLines.push(`- ${extNoteChecklist}`);
+  }
   if (riskLines.length === 0) {
     riskLines.push(
       locale === 'en'
@@ -970,8 +992,8 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
   }
   sections.push(
     locale === 'en'
-      ? `Recommended checks:\n${checkLines.join('\n')}`
-      : `Рекомендуемые проверки:\n${checkLines.join('\n')}`
+      ? `Recommended checks (planned, not yet run):\n${checkLines.join('\n')}`
+      : `Рекомендуемые проверки (запланировано, ещё не выполнено):\n${checkLines.join('\n')}`
   );
 
   sections.push(
@@ -1224,6 +1246,10 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       unconfirmedLines.push(`- ${c.safeLabel}: ${reasons.join(', ')}.`);
     }
   }
+  const extNotePrompt = externalCallsNote(bundle.externalCandidateCount, locale);
+  if (extNotePrompt) {
+    unconfirmedLines.push(`- ${extNotePrompt}`);
+  }
   if (unconfirmedLines.length === 0 && (bundle.hasIncompleteData || bundle.hasTruncatedData)) {
     unconfirmedLines.push(
       locale === 'en'
@@ -1344,6 +1370,13 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
         : '- Учитывай, что в эту сводку вручную включены команды из нескольких проектов — проверь рабочий каталог перед выполнением действий.'
     );
   }
+  if (nextSteps.length > 0) {
+    nextSteps.push(
+      locale === 'en'
+        ? '- Planned checks listed above have not been run yet.'
+        : '- Перечисленные выше рекомендуемые проверки ещё не выполнены (запланированы).'
+    );
+  }
   sections.push(
     locale === 'en'
       ? `## Recommended next steps\n${nextSteps.join('\n')}`
@@ -1378,7 +1411,12 @@ export function generateHandoffText(
 export function buildCaseHandoff(
   group: CommandGroup,
   preset: HandoffPresetId,
-  options?: { taskGoal?: string; customLabel?: string; locale?: Locale }
+  options?: {
+    taskGoal?: string;
+    customLabel?: string;
+    locale?: Locale;
+    externalCandidateCount?: number;
+  }
 ): { bundle: HandoffFactBundle; text: string } {
   const locale = options?.locale ?? 'ru';
   const bundle = buildCaseFactBundle(group, options);
@@ -1392,7 +1430,12 @@ export function buildReportHandoff(
   report: AnalysisReport,
   selection: HandoffSelectionState,
   preset: HandoffPresetId,
-  options?: { taskGoal?: string; customLabels?: Record<string, string>; locale?: Locale }
+  options?: {
+    taskGoal?: string;
+    customLabels?: Record<string, string>;
+    locale?: Locale;
+    externalCandidateCount?: number;
+  }
 ): { bundle: HandoffFactBundle; text: string } {
   const locale = options?.locale ?? 'ru';
   const bundle = buildReportFactBundle(report, selection, options);

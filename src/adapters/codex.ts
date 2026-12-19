@@ -8,6 +8,7 @@ import {
   parseTimestamp,
 } from '../core/normalize';
 import type {
+  ExternalRunCandidate,
   GitMetadataSource,
   RunEvent,
   RunStatus,
@@ -43,6 +44,8 @@ export interface AdapterStreamResult {
   events: RunEvent[];
   skippedCalls: number;
   truncatedOutputs: number;
+  externalCandidates?: ExternalRunCandidate[];
+  recognizedRecords?: number;
 }
 
 export interface JsonlAdapterParser {
@@ -142,6 +145,7 @@ export function createCodexParser(
   let hasTurnContextGit = false;
   let hasFreshTurnGit = false;
   let skippedCalls = 0;
+  let recognizedRecords = 0;
 
   const updateGitFromMeta = (gitObj: unknown, isTurnContext: boolean) => {
     const meta = extractGitMeta(gitObj);
@@ -187,6 +191,7 @@ export function createCodexParser(
 
       if (type === 'session_meta' && payload) {
         detected = true;
+        recognizedRecords++;
         const nextSessionId =
           typeof payload.id === 'string' && payload.id.trim()
             ? payload.id.trim()
@@ -218,6 +223,7 @@ export function createCodexParser(
 
       if (type === 'turn_context' && payload) {
         detected = true;
+        recognizedRecords++;
         if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
           currentCwd = payload.cwd.trim();
         }
@@ -230,6 +236,7 @@ export function createCodexParser(
 
       if (type === 'world_state' && payload && isRecord(payload.state)) {
         detected = true;
+        recognizedRecords++;
         if (
           !currentModel &&
           typeof payload.state.model === 'string' &&
@@ -248,6 +255,7 @@ export function createCodexParser(
         payload.item.type === 'CommandExecution'
       ) {
         detected = true;
+        recognizedRecords++;
         const item = payload.item;
         const cmd = extractCodexCommand({ command: item.command });
         const cwd =
@@ -341,6 +349,7 @@ export function createCodexParser(
       }
 
       detected = true;
+      recognizedRecords++;
       const ref = `Строка ${lineNumber}`;
 
       if (
@@ -498,6 +507,8 @@ export function createCodexParser(
         events,
         skippedCalls: totalSkipped,
         truncatedOutputs: 0,
+        externalCandidates: [],
+        recognizedRecords,
       };
     },
   };

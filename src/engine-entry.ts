@@ -18,6 +18,13 @@ import {
   sortGroupsWithCcusage,
 } from './ccusage/index';
 import { analyze, stripRawOutputsForUi } from './core/analyze';
+import {
+  deduplicateExternalCandidates,
+  evaluateReviewFindings,
+  FINDINGS_RULE_VERSION,
+  renderFindingText,
+  selectTopNextAction,
+} from './core/findings';
 import type { AgentName, RunEvent, RunStatus, StatusReason } from './core/types';
 import { isVerificationCommand } from './core/verifyCmd';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from './demo/sampleData';
@@ -46,8 +53,11 @@ export {
   createAtlasDemoEvents,
   createDraftStore,
   createPriorityTutorialDemo,
+  deduplicateExternalCandidates,
   detectCcusageCandidate,
   detectSecrets,
+  evaluateReviewFindings,
+  FINDINGS_RULE_VERSION,
   formatTokenCount,
   formatUsd,
   generateHandoffText,
@@ -63,6 +73,8 @@ export {
   parseBatch,
   parseCcusageContent,
   parseLogContent,
+  renderFindingText,
+  selectTopNextAction,
   sortGroupsWithCcusage,
   stripRawOutputsForUi,
 };

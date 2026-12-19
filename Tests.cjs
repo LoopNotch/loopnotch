@@ -547,4 +547,41 @@ const lateSwitchReport = engine.analyzeCompat([
 assert.equal(lateSwitchReport.projects[0].latestGitBranch, 'main');
 assert.equal(lateSwitchReport.projects[0].latestGitCommit, null);
 
-console.log('40 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 regressions)');
+// --- LoopNotch 0.5.0 regression checks ---
+// 24. mcp__pilot__run queued receipt stays unconfirmed external candidate (never PASS/FAIL or skipped)
+const pilotMixed = [
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool1', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: 'job j1 queued' }] } }),
+].join('\n');
+const pilotMixedRes = engine.parseLogContent(pilotMixed, 1, '03-mixed.jsonl', 0, 'en');
+assert.equal(pilotMixedRes.events.length, 1);
+assert.equal(pilotMixedRes.skip, 0);
+assert.equal(pilotMixedRes.unconfirmedExternalCalls, 1);
+assert.equal(pilotMixedRes.diagnostic.status, 'ok');
+const pilotMixedReport = engine.analyze(pilotMixedRes.events);
+const pilotMixedEval = engine.evaluateReviewFindings(pilotMixedReport, { externalCandidates: pilotMixedRes.externalCandidates });
+assert.equal(pilotMixedEval.singleRunOpenCount, 1);
+assert.equal(pilotMixedEval.externalCandidateCount, 1);
+const pilotTop = engine.selectTopNextAction(pilotMixedEval, pilotMixedReport);
+assert.equal(pilotTop.finding.ruleId, 'LN-R04-unconfirmed-outcome');
+assert.ok(!JSON.stringify(pilotMixedEval).includes('dotnet test'));
+
+// 25. mcp__pilot__run-only yields 0 shell commands and 2 external unconfirmed candidates
+const pilotOnly = [
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool1', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: 'job j1 queued' }] } }),
+].join('\n');
+const pilotOnlyRes = engine.parseLogContent(pilotOnly, 1, '04-mcp-only.jsonl', 0, 'en');
+assert.equal(pilotOnlyRes.events.length, 0);
+assert.equal(pilotOnlyRes.skip, 0);
+assert.equal(pilotOnlyRes.unconfirmedExternalCalls, 2);
+assert.equal(pilotOnlyRes.diagnostic.status, 'no_commands');
+const pilotOnlyEval = engine.evaluateReviewFindings(engine.analyze([]), { externalCandidates: pilotOnlyRes.externalCandidates });
+assert.equal(pilotOnlyEval.externalFindings.length, 1);
+assert.equal(pilotOnlyEval.externalFindings[0].ruleId, 'LN-R05-external-unconfirmed');
+
+console.log('42 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 regressions)');

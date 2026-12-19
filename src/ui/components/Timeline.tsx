@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { RunEvent } from '../../core/types';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
@@ -16,17 +16,56 @@ const MAX_COLLAPSED_RUNS = 30;
 
 interface TimelineProps {
   runs: readonly RunEvent[];
+  focusedRunIndex?: number | null;
+  focusNonce?: number;
   locale: Locale;
   dict: Dictionary;
 }
 
-export function Timeline({ runs, locale, dict }: TimelineProps) {
+export function Timeline({
+  runs,
+  focusedRunIndex = null,
+  focusNonce = 0,
+  locale,
+  dict,
+}: TimelineProps) {
   const [all, setAll] = useState(false);
+  const [openedRuns, setOpenedRuns] = useState<Set<number>>(() => new Set());
+  const detailsRefs = useRef<Map<number, HTMLDetailsElement>>(new Map());
+  const summaryRefs = useRef<Map<number, HTMLElement>>(new Map());
   const changes = getRunModelChanges(runs);
   const compact = !all && runs.length > MAX_COLLAPSED_RUNS;
   const items = compact
     ? [0, ...Array.from({ length: 29 }, (_, i) => runs.length - 29 + i)]
     : runs.map((_, i) => i);
+
+  useEffect(() => {
+    if (
+      focusedRunIndex === null ||
+      focusedRunIndex < 0 ||
+      focusedRunIndex >= runs.length
+    ) {
+      return;
+    }
+    if (runs.length > MAX_COLLAPSED_RUNS && focusedRunIndex > 0 && focusedRunIndex < runs.length - 29) {
+      setAll(true);
+    }
+    setOpenedRuns((prev) => {
+      if (prev.has(focusedRunIndex)) return prev;
+      const next = new Set(prev);
+      next.add(focusedRunIndex);
+      return next;
+    });
+    const raf = requestAnimationFrame(() => {
+      const el = detailsRefs.current.get(focusedRunIndex);
+      if (el) {
+        el.open = true;
+        el.scrollIntoView({ block: 'center' });
+      }
+      summaryRefs.current.get(focusedRunIndex)?.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusedRunIndex, focusNonce, runs.length]);
   const date = (r: RunEvent) => formatDateLong(r.startedAt, locale);
   const oneDay = runs.length > 0 && date(runs[0]!) === date(runs.at(-1)!);
   const hasAnyBranchInRuns = runs.some((x) => Boolean(x.gitBranch));
@@ -68,8 +107,31 @@ export function Timeline({ runs, locale, dict }: TimelineProps) {
                   {dict.timeline.showMore} {runs.length - 30}
                 </button>
               )}
-              <details className="run-item">
-                <summary className="run-grid">
+              <details
+                ref={(el) => {
+                  if (el) detailsRefs.current.set(i, el);
+                  else detailsRefs.current.delete(i);
+                }}
+                open={openedRuns.has(i) ? true : undefined}
+                className={`run-item${focusedRunIndex === i && focusNonce > 0 ? ' is-highlighted' : ''}`}
+                onToggle={(e) => {
+                  const isOpen = e.currentTarget.open;
+                  setOpenedRuns((prev) => {
+                    if (isOpen === prev.has(i)) return prev;
+                    const next = new Set(prev);
+                    if (isOpen) next.add(i);
+                    else next.delete(i);
+                    return next;
+                  });
+                }}
+              >
+                <summary
+                  ref={(el) => {
+                    if (el) summaryRefs.current.set(i, el);
+                    else summaryRefs.current.delete(i);
+                  }}
+                  className="run-grid"
+                >
                   <span className="run-time">
                     {!oneDay && <small>{date(r)}</small>}
                     <span className="run-time-range">

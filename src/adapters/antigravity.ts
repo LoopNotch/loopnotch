@@ -123,6 +123,7 @@ export function createAntigravityParser(
   let pendingBatch: PendingTurnBatch | null = null;
   let skippedCalls = 0;
   let truncatedOutputs = 0;
+  let recognizedRecords = 0;
 
   const commitBatch = (batch: PendingTurnBatch): void => {
     for (let j = 0; j < batch.totalCalls; j++) {
@@ -217,6 +218,7 @@ export function createAntigravityParser(
       }
 
       detected = true;
+      recognizedRecords++;
       const stepIndex = record.step_index as number;
       const ref = `Строка ${lineNumber}`;
 
@@ -420,6 +422,8 @@ export function createAntigravityParser(
         events,
         skippedCalls,
         truncatedOutputs,
+        externalCandidates: [],
+        recognizedRecords,
       };
     },
   };

@@ -77,6 +77,31 @@ export interface RunEvent {
 
 export type FileDiagnosticStatus = 'ok' | 'partial' | 'no_commands' | 'unreadable';
 
+export type ExternalRunOutcome =
+  | 'queued'
+  | 'accepted_no_result'
+  | 'dispatch_error'
+  | 'unpaired_request'
+  | 'no_result';
+
+export interface ExternalRunCandidate {
+  id: string;
+  agent: AgentName;
+  toolName: string;
+  sessionHash: string;
+  scopeHash: string;
+  hasParentCwd: boolean;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  completedAt: number | null;
+  fileSlot: number;
+  callRef: string;
+  resultRef: string | null;
+  outcome: ExternalRunOutcome;
+  dedupeKey: string;
+}
+
 export interface FileDiagnostic {
   slot: number;
   fileName: string;
@@ -89,6 +114,8 @@ export interface FileDiagnostic {
   badLines: number;
   skippedCalls: number;
   truncatedOutputs: number;
+  unconfirmedExternalCalls: number;
+  recognizedRecords?: number;
   duplicateFile: boolean;
   reasons: string[];
 }
@@ -99,6 +126,8 @@ export interface ParseFileResult {
   fileHash: string;
   bad: number;
   skip: number;
+  unconfirmedExternalCalls: number;
+  externalCandidates: ExternalRunCandidate[];
   format: string;
 }
 
@@ -111,6 +140,7 @@ export interface BatchInputFile {
 export interface ParseBatchResult {
   events: RunEvent[];
   diagnostics: FileDiagnostic[];
+  externalCandidates: ExternalRunCandidate[];
   rejectedReason: string | null;
 }
 

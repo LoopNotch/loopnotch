@@ -6,7 +6,9 @@ Compare shell commands across AI coding sessions, spot repeated failures and see
 
 [Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.2/LoopNotch.html) · [Release v0.4.2](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.2) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
 
-**New in 0.4.2.** In `git switch -q main && pytest -q`, the test can fail after Git has already switched branches. LoopNotch clears the old branch and commit until the log records fresh evidence. A subsequent passing run stays visible and the original failure stays open.
+**Local candidate 0.5.0 (unpublished).** Public download links above point to published `v0.4.2`. Local candidate `0.5.0` adds a pure, deterministic rule layer (`LN-R01`–`LN-R05`) with evidence links and a single recommended first check, explicit visibility of unconfirmed Claude Code `mcp__pilot__run` requests (queued receipt ≠ PASS/FAIL or verified working directory), import-order invariance, clearer repeat-filter scope (pointing to single-run open checks in **All commands**), planned-check wording in handoffs, and a refined voluntary `ProInterestPanel`.
+
+**New in 0.4.2 (published).** In `git switch -q main && pytest -q`, the test can fail after Git has already switched branches. LoopNotch clears the old branch and commit until the log records fresh evidence. A subsequent passing run stays visible and the original failure stays open.
 
 OpenCode V2 exports (`opencode session export`) are supported. [Try the branch-switch walkthrough](https://loopnotch.github.io/branch-switch/) or [the ccusage example](https://loopnotch.github.io/ccusage/).
 

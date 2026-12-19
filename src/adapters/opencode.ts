@@ -199,6 +199,7 @@ export function parseOpenCodeRoot(
   const events: RunEvent[] = [];
   let skippedCalls = 0;
   let truncatedOutputs = 0;
+  let recognizedRecords = 0;
 
   const info = root.info;
   const explicitSid =
@@ -369,6 +370,7 @@ export function parseOpenCodeRoot(
   for (let j = 0; j < root.messages.length; j++) {
     const msg = root.messages[j];
     if (!isRecord(msg)) continue;
+    recognizedRecords++;
 
     // V2 location switch updates active working directory for subsequent messages
     if (msg.type === 'location-switched') {
@@ -479,6 +481,8 @@ export function parseOpenCodeRoot(
     events,
     skippedCalls,
     truncatedOutputs,
+    externalCandidates: [],
+    recognizedRecords,
   };
 }
 

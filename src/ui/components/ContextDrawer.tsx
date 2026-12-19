@@ -28,6 +28,7 @@ interface ContextDrawerProps {
   customLabels: Record<string, string>;
   onCustomLabelChange: (groupKey: string, label: string) => void;
   preferredProjectId?: number;
+  externalCandidateCount?: number;
   resetNonce: number;
   locale: Locale;
   dict: Dictionary;
@@ -62,6 +63,7 @@ export function ContextDrawer({
   customLabels,
   onCustomLabelChange,
   preferredProjectId,
+  externalCandidateCount = 0,
   resetNonce,
   locale,
   dict,
@@ -148,6 +150,7 @@ export function ContextDrawer({
     taskGoal,
     customLabels,
     locale,
+    externalCandidateCount,
   });
 
   return (

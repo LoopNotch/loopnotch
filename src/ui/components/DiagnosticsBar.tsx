@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type {
   AnalysisReport,
   FileDiagnostic,
@@ -14,6 +15,7 @@ interface DiagnosticsBarProps {
   report: AnalysisReport;
   hasGroups: boolean;
   resetNonce: number;
+  forceOpenNonce?: number;
   dict: Dictionary;
 }
 
@@ -43,17 +45,21 @@ export function DiagnosticsBar({
   report,
   hasGroups,
   resetNonce,
+  forceOpenNonce = 0,
   dict,
 }: DiagnosticsBarProps) {
+  const detailsRef = useRef<HTMLDetailsElement | null>(null);
   const counts: Record<FileDiagnosticStatus, number> = {
     ok: 0,
     partial: 0,
     no_commands: 0,
     unreadable: 0,
   };
+  let totalExternalUnconfirmed = 0;
 
   for (const d of diagnostics) {
     counts[d.status]++;
+    totalExternalUnconfirmed += d.unconfirmedExternalCalls ?? 0;
   }
 
   const hasIssues =
@@ -61,6 +67,22 @@ export function DiagnosticsBar({
     counts.no_commands > 0 ||
     counts.unreadable > 0 ||
     (diagnostics.length > 0 && !hasGroups);
+
+  const [isOpen, setIsOpen] = useState(hasIssues);
+
+  useEffect(() => {
+    setIsOpen(hasIssues);
+  }, [resetNonce, diagnostics.length, hasIssues]);
+
+  useEffect(() => {
+    if (forceOpenNonce > 0) {
+      setIsOpen(true);
+      requestAnimationFrame(() => {
+        detailsRef.current?.scrollIntoView({ block: 'nearest' });
+        detailsRef.current?.querySelector('summary')?.focus();
+      });
+    }
+  }, [forceOpenNonce]);
 
   if (!rejectedReason && !diagnostics.length) return null;
   return (
@@ -74,9 +96,11 @@ export function DiagnosticsBar({
 
       {diagnostics.length > 0 && (
         <details
+          ref={detailsRef}
           key={`diag-${resetNonce}-${diagnostics.length}`}
           className="diagnostics-details"
-          open={hasIssues}
+          open={isOpen}
+          onToggle={(e) => setIsOpen(e.currentTarget.open)}
         >
           <summary className="diagnostics-summary">
             <span className="diagnostics-title">
@@ -98,6 +122,14 @@ export function DiagnosticsBar({
                   </span>
                 );
               })}
+              {totalExternalUnconfirmed > 0 && (
+                <span className="status-badge is-compact tone-warning">
+                  <WarningIcon size={12} />
+                  <span>
+                    {dict.diagnostics.externalUnconfirmedPill}: {totalExternalUnconfirmed}
+                  </span>
+                </span>
+              )}
             </span>
           </summary>
 
@@ -161,6 +193,15 @@ export function DiagnosticsBar({
                       <span>
                         {dict.diagnostics.truncatedOutputsLabel}{' '}
                         {d.truncatedOutputs}
+                      </span>
+                    </>
+                  )}
+                  {(d.unconfirmedExternalCalls ?? 0) > 0 && (
+                    <>
+                      <span>·</span>
+                      <span className="warn-inline">
+                        {dict.diagnostics.externalUnconfirmedLabel}{' '}
+                        {d.unconfirmedExternalCalls}
                       </span>
                     </>
                   )}

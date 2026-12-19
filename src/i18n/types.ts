@@ -133,6 +133,9 @@ export interface Dictionary {
     ariaLabel: string;
     filtersTitle: string;
     filtersAriaLabel: string;
+    repeatScopeNote: string;
+    singleRunOpenNotePrefix: string;
+    singleRunOpenNoteSuffix: string;
     commandsTitle: string;
     keyboardHintTitle: string;
     listboxAriaLabel: string;
@@ -320,6 +323,41 @@ export interface Dictionary {
     badLinesLabel: string;
     skippedCallsLabel: string;
     truncatedOutputsLabel: string;
+    externalUnconfirmedLabel: string;
+    externalUnconfirmedPill: string;
+  };
+  reviewAction: {
+    eyebrow: string;
+    ariaLabel: string;
+    openCountLabel: string;
+    externalCountLabel: string;
+    jumpToEvidence: string;
+    inspectDiagnostics: string;
+    ccusageTieBreakNote: string;
+    externalSecondaryPrefix: string;
+    externalSecondarySuffix: string;
+    caveatHeading: string;
+    cleanHeading: string;
+    cleanBody: string;
+    externalOnlyHeading: string;
+    externalOnlyBody: string;
+    noCommandsHeading: string;
+    noCommandsBody: string;
+    unreadableHeading: string;
+    unreadableBody: string;
+  };
+  caseEvidence: {
+    sectionTitle: string;
+    visibleLabel: string;
+    unknownLabel: string;
+    checkLabel: string;
+    evidenceLabel: string;
+    jumpToRunPrefix: string;
+    rulesToggleLabel: string;
+    conditionLabel: string;
+    missingDataLabel: string;
+    noFindingsNote: string;
+    externalNoticeTitle: string;
   };
   dropOverlay: {
     ariaLabel: string;

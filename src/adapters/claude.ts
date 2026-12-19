@@ -6,6 +6,8 @@ import {
   parseTimestamp,
 } from '../core/normalize';
 import type {
+  ExternalRunCandidate,
+  ExternalRunOutcome,
   GitMetadataSource,
   RunEvent,
   RunStatus,
@@ -13,6 +15,8 @@ import type {
   StatusReason,
 } from '../core/types';
 import type { AdapterStreamResult, JsonlAdapterParser } from './codex';
+
+const OBSERVED_EXTERNAL_RUN_TOOLS = new Set(['mcp__pilot__run']);
 
 const CLAUDE_METADATA_ONLY_TYPES = new Set([
   'session-owner',
@@ -36,6 +40,67 @@ interface PendingClaudeCall {
   gitBranchExplicit: boolean;
 }
 
+interface PendingExternalCall {
+  callId: string;
+  toolName: string;
+  sessionId: string;
+  cwd: string;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  callRef: string;
+  dedupeKey: string;
+}
+
+function extractExternalCommandJson(input: Record<string, unknown>): string | null {
+  const rawCmd = input.command;
+  if (Array.isArray(rawCmd)) {
+    if (rawCmd.length === 0) {
+      return null;
+    }
+    const parts: string[] = [];
+    for (const part of rawCmd) {
+      if (typeof part !== 'string' || !part.trim()) {
+        return null;
+      }
+      parts.push(part);
+    }
+    return JSON.stringify(parts);
+  }
+  if (typeof rawCmd === 'string' && rawCmd.trim()) {
+    return JSON.stringify(rawCmd.trim());
+  }
+  return null;
+}
+
+function buildExternalCandidate(
+  pendingCall: PendingExternalCall,
+  slot: number,
+  outcome: ExternalRunOutcome,
+  completedAt: number | null,
+  resultRef: string | null
+): ExternalRunCandidate {
+  const scopedSessionId = `Claude Code/${pendingCall.sessionId}`;
+  const scopeRaw = pendingCall.cwd || scopedSessionId;
+  return {
+    id: `ext-${pendingCall.dedupeKey}`,
+    agent: 'Claude Code',
+    toolName: pendingCall.toolName,
+    sessionHash: fnv1aHash(scopedSessionId),
+    scopeHash: fnv1aHash(scopeRaw),
+    hasParentCwd: pendingCall.cwd.length > 0,
+    hasExplicitCwdOverride: pendingCall.hasExplicitCwdOverride,
+    hasKnownParentBranch: pendingCall.hasKnownParentBranch,
+    startedAt: pendingCall.startedAt,
+    completedAt,
+    fileSlot: slot,
+    callRef: pendingCall.callRef,
+    resultRef,
+    outcome,
+    dedupeKey: pendingCall.dedupeKey,
+  };
+}
+
 function extractToolResultText(content: unknown): string {
   if (typeof content === 'string') {
     return content;
@@ -56,6 +121,9 @@ export function createClaudeParser(
 ): JsonlAdapterParser {
   const events: RunEvent[] = [];
   const pending = new Map<string, PendingClaudeCall>();
+  const pendingExternal = new Map<string, PendingExternalCall[]>();
+  const seenExternalKeys = new Set<string>();
+  const externalCandidates: ExternalRunCandidate[] = [];
 
   let detected = false;
   let currentSessionId = '';
@@ -64,6 +132,7 @@ export function createClaudeParser(
   let currentGitBranch: string | null = null;
   let skippedCalls = 0;
   let truncatedOutputs = 0;
+  let recognizedRecords = 0;
 
   return {
     feed(record: Record<string, unknown>, lineNumber: number): void {
@@ -84,6 +153,7 @@ export function createClaudeParser(
           record.sessionId.trim() !== '')
       ) {
         detected = true;
+        recognizedRecords++;
         return;
       }
 
@@ -95,6 +165,7 @@ export function createClaudeParser(
       }
 
       detected = true;
+      recognizedRecords++;
       const ref = `Строка ${lineNumber}`;
 
       if (
@@ -167,10 +238,121 @@ export function createClaudeParser(
           continue;
         }
 
+        if (
+          item.type === 'tool_use' &&
+          typeof item.name === 'string' &&
+          OBSERVED_EXTERNAL_RUN_TOOLS.has(item.name)
+        ) {
+          const callId = typeof item.id === 'string' ? item.id.trim() : '';
+          const commandJson = isRecord(item.input)
+            ? extractExternalCommandJson(item.input)
+            : null;
+          const startedAt = parseTimestamp(record.timestamp);
+
+          if (!callId || !commandJson || !Number.isFinite(startedAt)) {
+            continue;
+          }
+
+          const explicitSessionId =
+            typeof record.sessionId === 'string' && record.sessionId.trim()
+              ? record.sessionId.trim()
+              : currentSessionId || null;
+          const sessionId = explicitSessionId ?? fileHash;
+          const cwd =
+            typeof record.cwd === 'string' && record.cwd.trim()
+              ? record.cwd.trim()
+              : currentCwd;
+          const inputCwd =
+            isRecord(item.input) && typeof item.input.cwd === 'string'
+              ? item.input.cwd.trim()
+              : '';
+          const hasExplicitCwdOverride = inputCwd.length > 0;
+          const explicitCallBranch =
+            typeof record.gitBranch === 'string' && record.gitBranch.trim()
+              ? record.gitBranch.trim()
+              : null;
+          const hasKnownParentBranch = (explicitCallBranch ?? currentGitBranch) !== null;
+          const dedupeKey = fnv1aHash(
+            JSON.stringify([
+              'Claude Code',
+              sessionId,
+              callId,
+              startedAt,
+              item.name,
+              commandJson,
+              inputCwd,
+            ])
+          );
+
+          if (seenExternalKeys.has(dedupeKey)) {
+            continue;
+          }
+          seenExternalKeys.add(dedupeKey);
+
+          const mapKey = `${sessionId}\0${callId}`;
+          let bucket = pendingExternal.get(mapKey);
+          if (!bucket) {
+            bucket = [];
+            pendingExternal.set(mapKey, bucket);
+          }
+          bucket.push({
+            callId,
+            toolName: item.name,
+            sessionId,
+            cwd,
+            hasExplicitCwdOverride,
+            hasKnownParentBranch,
+            startedAt,
+            callRef: ref,
+            dedupeKey,
+          });
+          continue;
+        }
+
         if (item.type === 'tool_result' && typeof item.tool_use_id === 'string') {
           const toolUseId = item.tool_use_id.trim();
           const call = pending.get(toolUseId);
           if (!call) {
+            const explicitResultSessionId =
+              typeof record.sessionId === 'string' && record.sessionId.trim()
+                ? record.sessionId.trim()
+                : currentSessionId || null;
+            const effectiveSessionId = explicitResultSessionId ?? fileHash;
+            const extMapKey = `${effectiveSessionId}\0${toolUseId}`;
+            const extBucket = pendingExternal.get(extMapKey);
+            if (!extBucket || extBucket.length !== 1) {
+              continue;
+            }
+            const extCall = extBucket[0]!;
+            const explicitResultCwd =
+              typeof record.cwd === 'string' && record.cwd.trim()
+                ? record.cwd.trim()
+                : '';
+            if (
+              explicitResultCwd &&
+              extCall.cwd &&
+              explicitResultCwd !== extCall.cwd
+            ) {
+              continue;
+            }
+            pendingExternal.delete(extMapKey);
+
+            const resultText = normalizeErrorOutput(extractToolResultText(item.content));
+            let outcome: ExternalRunOutcome;
+            if (item.is_error === true) {
+              outcome = 'dispatch_error';
+            } else if (/\bqueued\b/i.test(resultText)) {
+              outcome = 'queued';
+            } else if (item.is_error === false) {
+              outcome = 'accepted_no_result';
+            } else {
+              outcome = 'no_result';
+            }
+            const completedTs = parseTimestamp(record.timestamp);
+            const completedAt = Number.isFinite(completedTs) ? completedTs : null;
+            externalCandidates.push(
+              buildExternalCandidate(extCall, slot, outcome, completedAt, ref)
+            );
             continue;
           }
           pending.delete(toolUseId);
@@ -273,12 +455,22 @@ export function createClaudeParser(
     finish(): AdapterStreamResult {
       const totalSkipped = skippedCalls + pending.size;
       pending.clear();
+      for (const bucket of pendingExternal.values()) {
+        for (const extCall of bucket) {
+          externalCandidates.push(
+            buildExternalCandidate(extCall, slot, 'unpaired_request', null, null)
+          );
+        }
+      }
+      pendingExternal.clear();
       return {
         detected,
         experimental: false,
         events,
         skippedCalls: totalSkipped,
         truncatedOutputs,
+        externalCandidates,
+        recognizedRecords,
       };
     },
   };

@@ -17,9 +17,15 @@ import {
 } from '../ccusage/index';
 import { analyze, stripRawOutputsForUi } from '../core/analyze';
 import {
+  evaluateReviewFindings,
+  selectTopNextAction,
+  type FindingEvidenceRef,
+} from '../core/findings';
+import {
   LIMITS,
   type AnalysisReport,
   type BatchInputFile,
+  type ExternalRunCandidate,
   type FileDiagnostic,
 } from '../core/types';
 import {
@@ -42,6 +48,7 @@ import { HelpModal } from './components/HelpModal';
 import { UploadIcon } from './components/Icons';
 import { ImportModal } from './components/ImportModal';
 import { ProInterestPanel } from './components/ProInterestPanel';
+import { ReviewActionCard } from './components/ReviewActionCard';
 import { TopBar } from './components/TopBar';
 import {
   formatBytes,
@@ -114,9 +121,16 @@ export function App() {
   const [demoCcusageEnabled, setDemoCcusageEnabled] = useState(false);
   const [importedFiles, setImportedFiles] = useState<File[]>([]);
   const [diagnostics, setDiagnostics] = useState<FileDiagnostic[]>([]);
+  const [externalCandidates, setExternalCandidates] = useState<ExternalRunCandidate[]>([]);
   const [rejectedReason, setRejectedReason] = useState<string | null>(null);
   const [joinMode, setJoinMode] = useState(false);
   const [report, setReport] = useState<AnalysisReport>(buildAtlasDemoReport);
+  const [focusedEvidence, setFocusedEvidence] = useState<{
+    groupKey: string;
+    runIndex: number | null;
+    nonce: number;
+  } | null>(null);
+  const [diagnosticsOpenNonce, setDiagnosticsOpenNonce] = useState(0);
 
   const [ccusageReport, setCcusageReport] =
     useState<CcusageParsedReport | null>(null);
@@ -206,6 +220,16 @@ export function App() {
     [report.groups]
   );
 
+  const reviewEvaluation = useMemo(
+    () => evaluateReviewFindings(report, { externalCandidates }),
+    [report, externalCandidates]
+  );
+
+  const topNextAction = useMemo(
+    () => selectTopNextAction(reviewEvaluation, report, ccusageSummary, sortMode),
+    [reviewEvaluation, report, ccusageSummary, sortMode]
+  );
+
   const sortedGroups = useMemo(
     () => sortGroupsWithCcusage(report.groups, ccusageSummary, sortMode),
     [report.groups, ccusageSummary, sortMode]
@@ -258,7 +282,37 @@ export function App() {
       setActiveFilter('allCommands');
     }
     setSelectedKey(key);
+    setFocusedEvidence((prev) => (prev && prev.groupKey === key ? prev : null));
     setCasesOpen(false);
+  };
+
+  const handleJumpToEvidence = (
+    groupKey: string,
+    evidence: FindingEvidenceRef | null
+  ) => {
+    if (!filteredGroups.some((g) => g.key === groupKey)) {
+      setActiveFilter('allCommands');
+    }
+    setSelectedKey(groupKey);
+    setCasesOpen(false);
+    setFocusedEvidence((prev) => ({
+      groupKey,
+      runIndex: evidence?.runIndex ?? null,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
+  const handleJumpToRun = (runIndex: number) => {
+    if (!selectedGroup) return;
+    setFocusedEvidence((prev) => ({
+      groupKey: selectedGroup.key,
+      runIndex,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
+  };
+
+  const handleInspectDiagnostics = () => {
+    setDiagnosticsOpenNonce((n) => n + 1);
   };
 
   const handleTaskGoalChange = (goal: string) => {
@@ -281,6 +335,9 @@ export function App() {
     setDemoCcusageEnabled(false);
     setImportedFiles([]);
     setDiagnostics([]);
+    setExternalCandidates([]);
+    setFocusedEvidence(null);
+    setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
     setCcusageReport(null);
@@ -318,6 +375,9 @@ export function App() {
     setDemoCcusageEnabled(true);
     setImportedFiles([]);
     setDiagnostics([]);
+    setExternalCandidates([]);
+    setFocusedEvidence(null);
+    setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
     setCcusageReport(null);
@@ -349,6 +409,9 @@ export function App() {
     setDemoCcusageEnabled(false);
     setImportedFiles([]);
     setDiagnostics([]);
+    setExternalCandidates([]);
+    setFocusedEvidence(null);
+    setDiagnosticsOpenNonce(0);
     setRejectedReason(null);
     setJoinMode(false);
     setCcusageReport(null);
@@ -379,6 +442,9 @@ export function App() {
       setDemoCcusageEnabled(false);
       setImportedFiles([]);
       setDiagnostics([]);
+      setExternalCandidates([]);
+      setFocusedEvidence(null);
+      setDiagnosticsOpenNonce(0);
       setRejectedReason(null);
       setJoinMode(false);
       setReport(EMPTY_REPORT);
@@ -409,6 +475,9 @@ export function App() {
           setDemoCcusageEnabled(false);
           setImportedFiles([]);
           setDiagnostics([]);
+          setExternalCandidates([]);
+          setFocusedEvidence(null);
+          setDiagnosticsOpenNonce(0);
           setRejectedReason(null);
           setJoinMode(false);
           setReport(EMPTY_REPORT);
@@ -656,6 +725,9 @@ export function App() {
     setLoadingProgress(null);
     setImportedFiles(nextLogFiles);
     setDiagnostics(parsed.diagnostics);
+    setExternalCandidates(parsed.externalCandidates);
+    setFocusedEvidence(null);
+    setDiagnosticsOpenNonce(0);
     setRejectedReason(parsed.rejectedReason);
     setJoinMode(options.joinAsSingleProject);
     setReport(analyzed);
@@ -667,7 +739,15 @@ export function App() {
       });
     }
 
-    const filter = analyzed.repeatedCount ? 'allRepeats' : 'allCommands';
+    const nextCounts = getFilterCounts(analyzed.groups);
+    const nextEval = evaluateReviewFindings(analyzed, {
+      externalCandidates: parsed.externalCandidates,
+    });
+    const filter =
+      analyzed.repeatedCount > 0 &&
+      (nextCounts.unresolved > 0 || nextEval.singleRunOpenCount === 0)
+        ? 'allRepeats'
+        : 'allCommands';
     setActiveFilter(filter);
     const matching = analyzed.groups.filter((g) =>
       matchesCaseFilter(g, filter)
@@ -813,6 +893,7 @@ export function App() {
             groups={report.groups}
             filteredGroups={filteredGroups}
             counts={filterCounts}
+            singleRunOpenCount={reviewEvaluation.singleRunOpenCount}
             activeFilter={activeFilter}
             selectedKey={selectedGroup?.key ?? null}
             demoMode={demoMode}
@@ -862,6 +943,18 @@ export function App() {
                 onCancelPendingChoices={() => setPendingCcusageChoices([])}
               />
 
+              <ReviewActionCard
+                action={topNextAction}
+                groups={report.groups}
+                diagnostics={diagnostics}
+                isDemo={isDemo}
+                customLabels={customLabels}
+                locale={locale}
+                dict={dict}
+                onJumpToEvidence={handleJumpToEvidence}
+                onInspectDiagnostics={handleInspectDiagnostics}
+              />
+
               {activeProject && activeProject.checks.length > 0 && (
                 <ChecksOverview
                   project={activeProject}
@@ -878,6 +971,24 @@ export function App() {
 
               <CaseDetail
                 group={selectedGroup}
+                findings={
+                  selectedGroup
+                    ? (reviewEvaluation.byGroupNumber[selectedGroup.number] ?? [])
+                    : []
+                }
+                externalCandidateCount={reviewEvaluation.externalCandidateCount}
+                diagnostics={diagnostics}
+                focusedRunIndex={
+                  selectedGroup && focusedEvidence?.groupKey === selectedGroup.key
+                    ? focusedEvidence.runIndex
+                    : null
+                }
+                focusNonce={
+                  selectedGroup && focusedEvidence?.groupKey === selectedGroup.key
+                    ? focusedEvidence.nonce
+                    : 0
+                }
+                onJumpToRun={handleJumpToRun}
                 hasAnyGroups={report.groups.length > 0}
                 hasActiveCcusageWithoutLogs={
                   demoMode === 'none' &&
@@ -916,6 +1027,7 @@ export function App() {
                 rejectedReason={rejectedReason}
                 hasGroups={report.groups.length > 0}
                 resetNonce={resetNonce}
+                forceOpenNonce={diagnosticsOpenNonce}
                 report={report}
                 dict={dict}
               />
@@ -958,6 +1070,7 @@ export function App() {
         customLabels={customLabels}
         onCustomLabelChange={handleCustomLabelChange}
         preferredProjectId={selectedGroup?.projectId}
+        externalCandidateCount={reviewEvaluation.externalCandidateCount}
         resetNonce={resetNonce}
         locale={locale}
         dict={dict}

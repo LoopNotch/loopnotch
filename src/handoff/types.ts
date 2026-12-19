@@ -104,6 +104,7 @@ export interface HandoffFactBundle {
   hasCrossBranchUnconfirmed: boolean;
   hasIncompleteData: boolean;
   hasTruncatedData: boolean;
+  externalCandidateCount?: number;
   singleCase: SafeCaseFact | null;
 }
 

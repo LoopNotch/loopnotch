@@ -12,7 +12,12 @@ import type {
 
 export function buildCaseFactBundle(
   group: CommandGroup,
-  options?: { taskGoal?: string; customLabel?: string; locale?: Locale }
+  options?: {
+    taskGoal?: string;
+    customLabel?: string;
+    locale?: Locale;
+    externalCandidateCount?: number;
+  }
 ): HandoffFactBundle {
   const locale = options?.locale ?? 'ru';
   const safeCase = toSafeCaseFact(group, options?.customLabel, locale);
@@ -63,6 +68,7 @@ export function buildCaseFactBundle(
     hasCrossBranchUnconfirmed,
     hasIncompleteData,
     hasTruncatedData,
+    externalCandidateCount: Math.max(0, Math.trunc(options?.externalCandidateCount ?? 0)),
     singleCase: safeCase,
   };
 }
@@ -70,7 +76,12 @@ export function buildCaseFactBundle(
 export function buildReportFactBundle(
   report: AnalysisReport,
   selection: HandoffSelectionState,
-  options?: { taskGoal?: string; customLabels?: Record<string, string>; locale?: Locale }
+  options?: {
+    taskGoal?: string;
+    customLabels?: Record<string, string>;
+    locale?: Locale;
+    externalCandidateCount?: number;
+  }
 ): HandoffFactBundle {
   const locale = options?.locale ?? 'ru';
   const customLabels = options?.customLabels ?? {};
@@ -136,6 +147,7 @@ export function buildReportFactBundle(
     hasCrossBranchUnconfirmed,
     hasIncompleteData,
     hasTruncatedData,
+    externalCandidateCount: Math.max(0, Math.trunc(options?.externalCandidateCount ?? 0)),
     singleCase: cases.length === 1 ? cases[0]! : null,
   };
 }

@@ -40,6 +40,7 @@ interface CaseListProps {
   groups: readonly CommandGroup[];
   filteredGroups: readonly CommandGroup[];
   counts: Record<CaseFilterId, number>;
+  singleRunOpenCount?: number;
   activeFilter: CaseFilterId;
   selectedKey: string | null;
   ccusageSummary: CcusageMatchSummary | null;
@@ -65,6 +66,7 @@ export function CaseList({
   groups,
   filteredGroups,
   counts,
+  singleRunOpenCount = 0,
   activeFilter,
   selectedKey,
   ccusageSummary,
@@ -156,6 +158,21 @@ export function CaseList({
           );
         })}
       </div>
+      <p className="filter-scope-note">{dict.caseList.repeatScopeNote}</p>
+      {singleRunOpenCount > 0 && activeFilter !== 'allCommands' && (
+        <div className="filter-scope-alert">
+          <span>
+            {dict.caseList.singleRunOpenNotePrefix} <strong>{singleRunOpenCount}</strong>
+          </span>
+          <button
+            type="button"
+            className="filter-scope-link"
+            onClick={() => onSelectFilter('allCommands')}
+          >
+            {dict.caseList.singleRunOpenNoteSuffix}
+          </button>
+        </div>
+      )}
 
       <div className="side-label commands-label">
         {dict.caseList.commandsTitle}

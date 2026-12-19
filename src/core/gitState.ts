@@ -68,8 +68,19 @@ function compareChronological(a: RunEvent, b: RunEvent): number {
   const aComp = a.completedAt ?? Number.MAX_SAFE_INTEGER;
   const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
   if (aComp !== bComp) return aComp - bComp;
-  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
-  return a.callRef.localeCompare(b.callRef);
+  const sidDiff = a.sessionId.localeCompare(b.sessionId);
+  if (sidDiff !== 0) return sidDiff;
+  const callDiff = a.callId.localeCompare(b.callId);
+  if (callDiff !== 0) return callDiff;
+  const cmdDiff = a.cmd.localeCompare(b.cmd);
+  if (cmdDiff !== 0) return cmdDiff;
+  const cwdDiff = a.cwd.localeCompare(b.cwd);
+  if (cwdDiff !== 0) return cwdDiff;
+  const hashDiff = (a.fileHash ?? '').localeCompare(b.fileHash ?? '');
+  if (hashDiff !== 0) return hashDiff;
+  const refDiff = a.callRef.localeCompare(b.callRef);
+  if (refDiff !== 0) return refDiff;
+  return a.fileSlot - b.fileSlot;
 }
 
 function tokenizeSimple(segment: string): string[] {

@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import type { CcusageMatchSummary } from '../../ccusage/index';
-import { LIMITS, type CommandGroup } from '../../core/types';
+import {
+  renderFindingText,
+  type FindingEvidenceRef,
+  type ReviewFinding,
+} from '../../core/findings';
+import { LIMITS, type CommandGroup, type FileDiagnostic } from '../../core/types';
 import type { DraftStore } from '../../handoff/index';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
@@ -26,6 +31,12 @@ import { Timeline } from './Timeline';
 
 interface CaseDetailProps {
   group: CommandGroup | null;
+  findings?: readonly ReviewFinding[];
+  externalCandidateCount?: number;
+  diagnostics?: readonly FileDiagnostic[];
+  focusedRunIndex?: number | null;
+  focusNonce?: number;
+  onJumpToRun?: (runIndex: number) => void;
   hasAnyGroups: boolean;
   hasActiveCcusageWithoutLogs: boolean;
   isDemo: boolean;
@@ -71,6 +82,12 @@ function renderCodeLines(text: string, isDemo: boolean) {
 
 export function CaseDetail({
   group,
+  findings = [],
+  externalCandidateCount = 0,
+  diagnostics = [],
+  focusedRunIndex = null,
+  focusNonce = 0,
+  onJumpToRun,
   hasAnyGroups,
   hasActiveCcusageWithoutLogs,
   isDemo,
@@ -97,19 +114,34 @@ export function CaseDetail({
       );
     }
 
+    const hasRecognizedNoCommands =
+      !hasAnyGroups && diagnostics.some((d) => d.status === 'no_commands');
+    const hasUnreadableOnly =
+      !hasAnyGroups && diagnostics.length > 0 && !hasRecognizedNoCommands && externalCandidateCount === 0;
+    const emptyTitle = hasAnyGroups
+      ? dict.caseDetail.emptyFilteredTitle
+      : externalCandidateCount > 0
+        ? dict.reviewAction.externalOnlyHeading
+        : hasRecognizedNoCommands
+          ? dict.reviewAction.noCommandsHeading
+          : hasUnreadableOnly
+            ? dict.reviewAction.unreadableHeading
+            : dict.caseDetail.emptyNoDataTitle;
+    const emptyBody = hasAnyGroups
+      ? dict.caseDetail.emptyFilteredBody
+      : externalCandidateCount > 0
+        ? dict.reviewAction.externalOnlyBody
+        : hasRecognizedNoCommands
+          ? dict.reviewAction.noCommandsBody
+          : hasUnreadableOnly
+            ? dict.reviewAction.unreadableBody
+            : dict.caseDetail.emptyNoDataBody;
+
     return (
       <article className="detail-pane is-empty" aria-live="polite">
         <div className="empty-detail-box">
-          <h2>
-            {hasAnyGroups
-              ? dict.caseDetail.emptyFilteredTitle
-              : dict.caseDetail.emptyNoDataTitle}
-          </h2>
-          <p className="muted-text">
-            {hasAnyGroups
-              ? dict.caseDetail.emptyFilteredBody
-              : dict.caseDetail.emptyNoDataBody}
-          </p>
+          <h2>{emptyTitle}</h2>
+          <p className="muted-text">{emptyBody}</p>
           {!hasAnyGroups && (
             <>
               <p className="muted-text small-note">{dict.app.heroSubtitle}</p>
@@ -204,24 +236,26 @@ export function CaseDetail({
       ? dict.statuses[status]
       : dict.classifications[group.classification];
   const note = buildWhyInReport(group, locale, !(isDemo && oneError));
-
-  const showFreshnessWarning =
-    hasBranchAmbiguity ||
-    group.freshness === 'different_branch' ||
-    group.freshness === 'different_commit';
-  const freshnessWarningText = isCrossBranch
-    ? group.freshness === 'matches_known_version'
-      ? dict.caseDetail.crossBranchMatchesLatestBanner
-      : group.freshness === 'same_branch_commit_unknown'
-        ? dict.caseDetail.crossBranchSameBranchNoCommitBanner
-        : dict.caseDetail.crossBranchBanner
-    : hasUnknownBranch
-      ? group.recoveryBranchMissingSide === 'pass'
-        ? dict.caseDetail.unknownPassBranchBanner
-        : dict.caseDetail.unknownErrorBranchBanner
-      : group.freshness
-        ? dict.freshness.descriptions[group.freshness]
-        : '';
+  const primaryFinding = findings[0] ?? null;
+  const renderedPrimary = primaryFinding
+    ? renderFindingText(primaryFinding, locale, safeTitle)
+    : null;
+  const evidenceRefs: FindingEvidenceRef[] = [];
+  const seenRefKeys = new Set<string>();
+  for (const f of findings) {
+    if (primaryFinding && f.tier > Math.max(50, primaryFinding.tier) && f.status === 'not_found') {
+      continue;
+    }
+    for (const ref of f.evidenceRefs) {
+      if (ref.kind !== 'run' || ref.groupNumber !== group.number || ref.runIndex === null) {
+        continue;
+      }
+      const key = `${ref.runIndex}:${ref.fileSlot}:${ref.callRef}`;
+      if (seenRefKeys.has(key)) continue;
+      seenRefKeys.add(key);
+      evidenceRefs.push(ref);
+    }
+  }
 
   const secretDetailParts = [
     `$ ${group.cmd}`,
@@ -316,14 +350,114 @@ export function CaseDetail({
         </div>
       </header>
 
-      {showFreshnessWarning && freshnessWarningText && (
-        <div className="inline-alert tone-warning case-banner" role="status">
-          <WarningIcon size={16} />
-          <span>{freshnessWarningText}</span>
-        </div>
+      {renderedPrimary && primaryFinding && (
+        <section
+          className={`case-evidence-summary${primaryFinding.isOpen ? ' is-open' : ''}`}
+          aria-label={dict.caseEvidence.sectionTitle}
+        >
+          <div className="case-evidence-head">
+            <h2>{dict.caseEvidence.sectionTitle}</h2>
+            <span
+              className={`status-badge is-compact ${
+                primaryFinding.status === 'not_found'
+                  ? 'tone-neutral'
+                  : 'tone-warning'
+              }`}
+            >
+              <WarningIcon size={12} />
+              <span>{renderedPrimary.statusLabel}</span>
+            </span>
+          </div>
+
+          <dl className="evidence-grid">
+            <div>
+              <dt>{dict.caseEvidence.visibleLabel}</dt>
+              <dd>{renderedPrimary.whatIsVisible}</dd>
+            </div>
+            <div>
+              <dt>{dict.caseEvidence.unknownLabel}</dt>
+              <dd>{renderedPrimary.whatIsUnknown}</dd>
+            </div>
+            <div>
+              <dt>{dict.caseEvidence.checkLabel}</dt>
+              <dd>{renderedPrimary.whatToCheck}</dd>
+            </div>
+          </dl>
+
+          {evidenceRefs.length > 0 && (
+            <div className="evidence-refs-row">
+              <span className="evidence-refs-label">
+                {dict.caseEvidence.evidenceLabel}:
+              </span>
+              {evidenceRefs.map((ref) => (
+                <button
+                  key={`${ref.runIndex}-${ref.fileSlot}-${ref.callRef}`}
+                  type="button"
+                  className="evidence-ref-btn"
+                  onClick={() => {
+                    if (ref.runIndex !== null && onJumpToRun) {
+                      onJumpToRun(ref.runIndex);
+                    }
+                  }}
+                >
+                  {dict.caseEvidence.jumpToRunPrefix} #{(ref.runIndex ?? 0) + 1} ·{' '}
+                  {dict.caseDetail.filePrefix} {ref.fileSlot} · {ref.callRef}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {group.hasParallelRuns && (
+            <p className="case-evidence-inline-note">
+              {dict.caseDetail.parallelBanner}
+            </p>
+          )}
+
+          {findings.length > 0 && (
+            <details className="case-rules-details">
+              <summary>
+                {dict.caseEvidence.rulesToggleLabel} ({findings.length})
+              </summary>
+              <ul className="case-rules-list">
+                {findings.map((f) => {
+                  const text = renderFindingText(f, locale, safeTitle);
+                  return (
+                    <li key={f.id}>
+                      <div className="case-rule-head">
+                        <code className="is-mono">
+                          {f.ruleId}@{f.ruleVersion}
+                        </code>
+                        <span
+                          className={`status-badge is-compact ${
+                            f.status === 'not_found'
+                              ? 'tone-neutral'
+                              : 'tone-warning'
+                          }`}
+                        >
+                          {text.statusLabel}
+                        </span>
+                      </div>
+                      <p>
+                        <strong>{dict.caseEvidence.conditionLabel}:</strong>{' '}
+                        {text.condition}
+                      </p>
+                      <p>{text.whatIsVisible}</p>
+                      {text.missingDataNote && (
+                        <p className="warn-inline">
+                          {dict.caseEvidence.missingDataLabel}:{' '}
+                          {text.missingDataNote}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
+        </section>
       )}
 
-      {group.hasParallelRuns && (
+      {!renderedPrimary && group.hasParallelRuns && (
         <div className="inline-alert tone-neutral case-banner" role="status">
           <WarningIcon size={16} />
           <span>{dict.caseDetail.parallelBanner}</span>
@@ -445,12 +579,19 @@ export function CaseDetail({
         />
       )}
 
-      <Timeline runs={group.runs} locale={locale} dict={dict} />
+      <Timeline
+        runs={group.runs}
+        focusedRunIndex={focusedRunIndex}
+        focusNonce={focusNonce}
+        locale={locale}
+        dict={dict}
+      />
       {note && <p className="history-note">{note}</p>}
 
       <CaseHandoffPanel
         isDemo={isDemo}
         group={group}
+        externalCandidateCount={externalCandidateCount}
         draftStore={draftStore}
         taskGoal={taskGoal}
         onTaskGoalChange={onTaskGoalChange}

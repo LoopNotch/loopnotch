@@ -111,6 +111,12 @@ export function ProInterestPanel({
     });
   };
 
+  const mailtoHref = useMemo(() => {
+    const subject = encodeURIComponent(dict.proInterest.textHeader);
+    const body = encodeURIComponent(interestText);
+    return `mailto:${PRO_FEEDBACK_EMAIL}?subject=${subject}&body=${body}`;
+  }, [dict.proInterest.textHeader, interestText]);
+
   return (
     <details
       key={`pro-${resetNonce}`}
@@ -252,6 +258,12 @@ export function ProInterestPanel({
             <CopyIcon size={14} />
             <span>{dict.proInterest.copyText}</span>
           </button>
+          <a
+            href={mailtoHref}
+            className="btn btn-ghost btn-sm pro-mailto-link"
+          >
+            <span>{locale === 'en' ? 'Open in email app' : 'Открыть в почте'}</span>
+          </a>
         </div>
       </div>
     </details>

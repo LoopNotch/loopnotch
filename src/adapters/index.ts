@@ -4,6 +4,7 @@ import {
   LIMITS,
   type AgentName,
   type BatchInputFile,
+  type ExternalRunCandidate,
   type FileDiagnostic,
   type FileDiagnosticStatus,
   type ParseBatchResult,
@@ -27,6 +28,7 @@ function buildReasons(params: {
   badLines: number;
   skippedCalls: number;
   truncatedOutputs: number;
+  unconfirmedExternalCalls: number;
   isEmpty: boolean;
   locale: AdapterLocale;
 }): string[] {
@@ -36,6 +38,7 @@ function buildReasons(params: {
     badLines,
     skippedCalls,
     truncatedOutputs,
+    unconfirmedExternalCalls,
     isEmpty,
     locale,
   } = params;
@@ -53,10 +56,24 @@ function buildReasons(params: {
         : 'Формат журнала не распознан (поддерживаются Codex, Claude Code, OpenCode и Antigravity).'
     );
   } else if (eventCount === 0) {
+    if (unconfirmedExternalCalls > 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Format recognized (${formats.join(', ')}): 0 supported shell commands found; detected ${unconfirmedExternalCalls} external run request(s) without confirmed results (queued receipt does not confirm test outcome or working directory).`
+          : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция о постановке в очередь не доказывает итог теста или рабочий каталог).`
+      );
+    } else {
+      reasons.push(
+        locale === 'en'
+          ? `Format recognized (${formats.join(', ')}): 0 supported shell commands and 0 external run requests found in the parsed records.`
+          : `Формат распознан (${formats.join(', ')}): в разобранных записях найдено 0 поддерживаемых команд оболочки и 0 внешних запросов запуска.`
+      );
+    }
+  } else if (unconfirmedExternalCalls > 0) {
     reasons.push(
       locale === 'en'
-        ? `Format recognized (${formats.join(', ')}), but no completed shell commands were found.`
-        : `Формат распознан (${formats.join(', ')}), но завершённые команды оболочки не найдены.`
+        ? `External run requests without confirmed results: ${unconfirmedExternalCalls} (receipt or is_error:false confirms dispatch only, not completion, pass/fail, or working directory).`
+        : `Внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция или is_error:false подтверждает только постановку задачи, а не завершение, PASS/FAIL или рабочий каталог).`
     );
   }
 
@@ -149,6 +166,8 @@ export function parseLogContent(
       badLines: 0,
       skippedCalls: 0,
       truncatedOutputs: 0,
+      unconfirmedExternalCalls: 0,
+      recognizedRecords: 0,
       duplicateFile: false,
       reasons: [
         locale === 'en'
@@ -162,6 +181,8 @@ export function parseLogContent(
       fileHash,
       bad: 0,
       skip: 0,
+      unconfirmedExternalCalls: 0,
+      externalCandidates: [],
       format: unrecognizedLabel,
     };
   }
@@ -182,6 +203,8 @@ export function parseLogContent(
       badLines: 0,
       skippedCalls: 0,
       truncatedOutputs: 0,
+      unconfirmedExternalCalls: 0,
+      recognizedRecords: 0,
       duplicateFile: false,
       reasons: [locale === 'en' ? 'File is empty.' : 'Файл пуст.'],
     };
@@ -191,6 +214,8 @@ export function parseLogContent(
       fileHash,
       bad: 0,
       skip: 0,
+      unconfirmedExternalCalls: 0,
+      externalCandidates: [],
       format: unrecognizedLabel,
     };
   }
@@ -205,10 +230,12 @@ export function parseLogContent(
   }
 
   const events: RunEvent[] = [];
+  const externalCandidates: ExternalRunCandidate[] = [];
   const formats: AgentName[] = [];
   let badLines = 0;
   let skippedCalls = 0;
   let truncatedOutputs = 0;
+  let recognizedRecords = 0;
   let experimental = false;
 
   if (isOpenCodeRoot(openCodeRoot)) {
@@ -217,6 +244,10 @@ export function parseLogContent(
     events.push(...res.events);
     skippedCalls = res.skippedCalls;
     truncatedOutputs = res.truncatedOutputs;
+    recognizedRecords = res.recognizedRecords ?? 0;
+    if (res.externalCandidates) {
+      externalCandidates.push(...res.externalCandidates);
+    }
   } else {
     const codex = createCodexParser(slot, fileName, fileHash);
     const claude = createClaudeParser(slot, fileName, fileHash);
@@ -264,9 +295,14 @@ export function parseLogContent(
       events.push(...res.events);
       skippedCalls += res.skippedCalls;
       truncatedOutputs += res.truncatedOutputs;
+      recognizedRecords += res.recognizedRecords ?? 0;
+      if (res.externalCandidates) {
+        externalCandidates.push(...res.externalCandidates);
+      }
     }
   }
 
+  const unconfirmedExternalCalls = externalCandidates.length;
   const formatLabel =
     formats.length > 0 ? formats.join(', ') : unrecognizedLabel;
   const status = classifyStatus({
@@ -283,6 +319,7 @@ export function parseLogContent(
     badLines,
     skippedCalls,
     truncatedOutputs,
+    unconfirmedExternalCalls,
     isEmpty: false,
     locale,
   });
@@ -299,6 +336,8 @@ export function parseLogContent(
     badLines,
     skippedCalls,
     truncatedOutputs,
+    unconfirmedExternalCalls,
+    recognizedRecords,
     duplicateFile: false,
     reasons,
   };
@@ -309,6 +348,8 @@ export function parseLogContent(
     fileHash,
     bad: badLines,
     skip: skippedCalls,
+    unconfirmedExternalCalls,
+    externalCandidates,
     format: formatLabel,
   };
 }
@@ -322,6 +363,7 @@ export function parseBatch(
     return {
       events: [],
       diagnostics: [],
+      externalCandidates: [],
       rejectedReason:
         locale === 'en'
           ? `File limit exceeded: selected ${files.length}, maximum ${LIMITS.MAX_FILES} per import.`
@@ -337,6 +379,7 @@ export function parseBatch(
     return {
       events: [],
       diagnostics: [],
+      externalCandidates: [],
       rejectedReason:
         locale === 'en'
           ? 'Total batch size limit exceeded: maximum 96 MiB per import.'
@@ -345,6 +388,7 @@ export function parseBatch(
   }
 
   const allEvents: RunEvent[] = [];
+  const allExternalCandidates: ExternalRunCandidate[] = [];
   const diagnostics: FileDiagnostic[] = [];
   const seenHashes = new Set<string>();
 
@@ -366,12 +410,14 @@ export function parseBatch(
     }
 
     allEvents.push(...result.events);
+    allExternalCandidates.push(...result.externalCandidates);
     diagnostics.push(result.diagnostic);
   }
 
   return {
     events: allEvents,
     diagnostics,
+    externalCandidates: allExternalCandidates,
     rejectedReason: null,
   };
 }
