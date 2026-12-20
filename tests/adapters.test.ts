@@ -1562,6 +1562,743 @@ describe('OpenCode V2 session export adapter', () => {
       statusReason: 'exit_zero',
       ok: true,
       output: '1 passed',
+      callOrder: 3,
+      resultOrder: 3,
     });
+  });
+});
+
+describe('Codex review 0.5.0 regression tests', () => {
+  const bashUse = (
+    sessionId: string,
+    cwd: string,
+    id: string,
+    command: string,
+    ts: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    JSON.stringify({
+      sessionId,
+      cwd,
+      timestamp: ts,
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
+      },
+      ...extra,
+    });
+
+  const extUse = (
+    sessionId: string,
+    cwd: string,
+    id: string,
+    command: string[],
+    inputCwd: string,
+    ts: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    JSON.stringify({
+      sessionId,
+      cwd,
+      timestamp: ts,
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id,
+            name: 'mcp__pilot__run',
+            input: { command, cwd: inputCwd },
+          },
+        ],
+      },
+      ...extra,
+    });
+
+  const toolResult = (
+    sessionId: string,
+    cwd: string,
+    toolUseId: string,
+    isError: boolean,
+    content: string,
+    ts: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    JSON.stringify({
+      sessionId,
+      cwd,
+      timestamp: ts,
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: isError, content }],
+      },
+      ...extra,
+    });
+
+  it('Claude P0.1: isolates race, race2, cwd, and normal tool_use/tool_result pairing', () => {
+    // race: two sessions share callId 'tool0'
+    const race = [
+      bashUse('02-other-branch', '/work/example', 'tool0', 'dotnet test --project Example.Tests', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      extUse('04-mcp-only', '/work/example', 'tool0', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('04-mcp-only', '/work/example', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+      toolResult('02-other-branch', '/work/example', 'tool0', true, '2 tests failed', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+    const raceRes = parseLogContent(race, 1, 'race.jsonl');
+    expect(raceRes.events).toHaveLength(1);
+    expect(raceRes.events[0]).toMatchObject({
+      sessionId: 'Claude Code/02-other-branch',
+      status: 'error',
+      ok: false,
+      output: '2 tests failed',
+      callOrder: 1,
+      resultOrder: 4,
+    });
+    expect(raceRes.externalCandidates).toHaveLength(1);
+    expect(raceRes.externalCandidates[0]).toMatchObject({
+      outcome: 'queued',
+      resultRef: 'Строка 3',
+    });
+
+    // race2: Bash call never receives its own result; external receipt must not close it
+    const race2 = [
+      bashUse('02-other-branch', '/work/example', 'tool0', 'dotnet test --project Example.Tests', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      extUse('04-mcp-only', '/work/example', 'tool0', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('04-mcp-only', '/work/example', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+    const race2Res = parseLogContent(race2, 1, 'race2.jsonl');
+    expect(race2Res.events).toHaveLength(0);
+    expect(race2Res.skip).toBe(1);
+    expect(race2Res.externalCandidates).toHaveLength(1);
+    expect(race2Res.externalCandidates[0]?.outcome).toBe('queued');
+
+    // cwd: same session, different cwds, colliding callId
+    const cwdLog = [
+      bashUse('02-other-branch', '/work/example', 'tool0', 'dotnet test --project Example.Tests', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      extUse('02-other-branch', '/work/other', 'tool0', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('02-other-branch', '/work/other', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+      toolResult('02-other-branch', '/work/example', 'tool0', true, '2 tests failed', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+    const cwdRes = parseLogContent(cwdLog, 1, 'cwd.jsonl');
+    expect(cwdRes.events).toHaveLength(1);
+    expect(cwdRes.events[0]).toMatchObject({
+      cwd: '/work/example',
+      status: 'error',
+      ok: false,
+      output: '2 tests failed',
+    });
+    expect(cwdRes.externalCandidates).toHaveLength(1);
+    expect(cwdRes.externalCandidates[0]).toMatchObject({
+      outcome: 'queued',
+      resultRef: 'Строка 3',
+    });
+
+    // normal: non-colliding Bash + external
+    const normalLog = [
+      bashUse('02-other-branch', '/work/example', 'tool0', 'dotnet test --project Example.Tests', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('02-other-branch', '/work/example', 'tool0', true, '2 tests failed', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+      extUse('04-mcp-only', '/work/example', 'tool1', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:01:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('04-mcp-only', '/work/example', 'tool1', false, 'job j1 queued', '2026-12-17T10:01:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+    const normalRes = parseLogContent(normalLog, 1, 'normal.jsonl');
+    expect(normalRes.events).toHaveLength(1);
+    expect(normalRes.events[0]).toMatchObject({ status: 'error', ok: false });
+    expect(normalRes.externalCandidates).toHaveLength(1);
+    expect(normalRes.externalCandidates[0]?.outcome).toBe('queued');
+  });
+
+  it('Claude P0.1: handles Bash colliding callIds across sessions/cwds, Bash+Read collision, genuine ambiguity, and exact duplicates', () => {
+    // Two Bash calls sharing callId across different sessions & cwds (reversed receipts)
+    const crossReversed = [
+      bashUse('sA', '/p1', 'c1', 'echo A', '2026-12-17T10:00:00Z'),
+      bashUse('sB', '/p2', 'c1', 'echo B', '2026-12-17T10:00:00Z'),
+      toolResult('sB', '/p2', 'c1', false, 'out B', '2026-12-17T10:00:01Z'),
+      toolResult('sA', '/p1', 'c1', true, 'err A', '2026-12-17T10:00:02Z'),
+    ].join('\n');
+    const crossRes = parseLogContent(crossReversed, 1, 'cross.jsonl');
+    expect(crossRes.events).toHaveLength(2);
+    expect(crossRes.events.find((e) => e.cmd === 'echo B')).toMatchObject({ ok: true, output: 'out B', cwd: '/p2' });
+    expect(crossRes.events.find((e) => e.cmd === 'echo A')).toMatchObject({ ok: false, output: 'err A', cwd: '/p1' });
+
+    // Same session, different cwds, forward receipts
+    const sameSessionCwds = [
+      bashUse('sA', '/p1', 'c1', 'echo 1', '2026-12-17T10:00:00Z'),
+      bashUse('sA', '/p2', 'c1', 'echo 2', '2026-12-17T10:00:00Z'),
+      toolResult('sA', '/p1', 'c1', true, 'err 1', '2026-12-17T10:00:01Z'),
+      toolResult('sA', '/p2', 'c1', false, 'ok 2', '2026-12-17T10:00:02Z'),
+    ].join('\n');
+    const cwdForwardRes = parseLogContent(sameSessionCwds, 1, 'cwd-fwd.jsonl');
+    expect(cwdForwardRes.events).toHaveLength(2);
+    expect(cwdForwardRes.events.find((e) => e.cmd === 'echo 1')).toMatchObject({ ok: false, cwd: '/p1' });
+    expect(cwdForwardRes.events.find((e) => e.cmd === 'echo 2')).toMatchObject({ ok: true, cwd: '/p2' });
+
+    // Bash + Read colliding callId in same session & cwd must NOT close Bash as PASS
+    const bashReadCollision = [
+      bashUse('sA', '/p1', 'r1', 'pytest', '2026-12-17T10:00:00Z'),
+      JSON.stringify({
+        sessionId: 'sA',
+        cwd: '/p1',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/p1/a.ts' } }],
+        },
+      }),
+      toolResult('sA', '/p1', 'r1', false, 'file contents', '2026-12-17T10:00:01Z'),
+    ].join('\n');
+    const brRes = parseLogContent(bashReadCollision, 1, 'br.jsonl');
+    expect(brRes.events).toHaveLength(1);
+    expect(brRes.events[0]).toMatchObject({
+      cmd: 'pytest',
+      status: 'unknown',
+      statusReason: 'ambiguous',
+      ok: null,
+      resultRef: null,
+      resultOrder: null,
+      output: '',
+    });
+
+    // Two distinct Bash calls colliding in same session & cwd -> both unknown/ambiguous, never PASS
+    const ambiguous = [
+      bashUse('sA', '/p1', 'dup1', 'pytest a', '2026-12-17T10:00:00Z'),
+      bashUse('sA', '/p1', 'dup1', 'pytest b', '2026-12-17T10:00:00Z'),
+      toolResult('sA', '/p1', 'dup1', false, 'all passed', '2026-12-17T10:00:01Z'),
+    ].join('\n');
+    const ambRes = parseLogContent(ambiguous, 1, 'amb.jsonl');
+    expect(ambRes.events).toHaveLength(2);
+    for (const ev of ambRes.events) {
+      expect(ev.status).toBe('unknown');
+      expect(ev.statusReason).toBe('ambiguous');
+      expect(ev.ok).toBeNull();
+      expect(ev.resultRef).toBeNull();
+    }
+
+    // Exact duplicate tool_use + duplicate tool_result deduplicates cleanly to 1 event
+    const exactDup = [
+      bashUse('sA', '/p1', 'u1', 'pytest', '2026-12-17T10:00:00Z'),
+      bashUse('sA', '/p1', 'u1', 'pytest', '2026-12-17T10:00:00Z'),
+      toolResult('sA', '/p1', 'u1', false, '1 passed', '2026-12-17T10:00:01Z'),
+      toolResult('sA', '/p1', 'u1', false, '1 passed', '2026-12-17T10:00:01Z'),
+    ].join('\n');
+    const dupRes = parseLogContent(exactDup, 1, 'dup.jsonl');
+    expect(dupRes.events).toHaveLength(1);
+    expect(dupRes.events[0]).toMatchObject({ ok: true, output: '1 passed' });
+    expect(dupRes.skip).toBe(0);
+  });
+
+  it('Claude P0.2: isolates session gitBranch/cwd/model across A -> B -> A and cwd switches within one session', () => {
+    // nobranch fixture pattern
+    const nobranch = [
+      bashUse('02-other-branch', '/work/example', 'tool0', 'dotnet test --project Example.Tests', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('02-other-branch', '/work/example', 'tool0', true, '2 tests failed', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+      bashUse('isolated-new-session', '/work/example', 'tool1', 'dotnet test --project Example.Tests', '2026-12-17T10:01:00Z'),
+      toolResult('isolated-new-session', '/work/example', 'tool1', false, '38 tests passed', '2026-12-17T10:01:01Z'),
+    ].join('\n');
+    const nbRes = parseLogContent(nobranch, 1, 'nobranch.jsonl');
+    expect(nbRes.events).toHaveLength(2);
+    expect(nbRes.events[0]?.gitBranch).toBe('feat/demo');
+    expect(nbRes.events[1]?.gitBranch).toBeUndefined();
+
+    // A -> B -> A return without bleeding cwd, gitBranch, or model
+    const aba = [
+      JSON.stringify({
+        sessionId: 'A',
+        cwd: '/projA',
+        gitBranch: 'branchA',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          model: 'model-A',
+          content: [{ type: 'tool_use', id: 'a1', name: 'Bash', input: { command: 'testA1' } }],
+        },
+      }),
+      toolResult('A', '/projA', 'a1', false, 'ok', '2026-12-17T10:00:01Z'),
+      // Switch to B with no cwd, branch, or model
+      bashUse('B', '', 'b1', 'testB', '2026-12-17T10:00:02Z'),
+      toolResult('B', '', 'b1', false, 'ok', '2026-12-17T10:00:03Z'),
+      // Return to A with no cwd, branch, or model -> restores A's state
+      bashUse('A', '', 'a2', 'testA2', '2026-12-17T10:00:04Z'),
+      toolResult('A', '', 'a2', false, 'ok', '2026-12-17T10:00:05Z'),
+    ].join('\n');
+    const abaRes = parseLogContent(aba, 1, 'aba.jsonl');
+    expect(abaRes.events).toHaveLength(3);
+    expect(abaRes.events[0]).toMatchObject({ cwd: '/projA', gitBranch: 'branchA', model: 'model-A' });
+    expect(abaRes.events[1]).toMatchObject({ cwd: '', model: null });
+    expect(abaRes.events[1]?.gitBranch).toBeUndefined();
+    expect(abaRes.events[2]).toMatchObject({ cwd: '/projA', gitBranch: 'branchA', model: 'model-A' });
+
+    // Same session switching cwd1 -> cwd2 without branch bleed
+    const cwdSwitch = [
+      bashUse('S1', '/proj1', 'c1', 'test1', '2026-12-17T10:00:00Z', { gitBranch: 'main' }),
+      toolResult('S1', '/proj1', 'c1', false, 'ok', '2026-12-17T10:00:01Z'),
+      bashUse('S1', '/proj2', 'c2', 'test2', '2026-12-17T10:00:02Z'),
+      toolResult('S1', '/proj2', 'c2', false, 'ok', '2026-12-17T10:00:03Z'),
+    ].join('\n');
+    const csRes = parseLogContent(cwdSwitch, 1, 'cwd-switch.jsonl');
+    expect(csRes.events[0]?.gitBranch).toBe('main');
+    expect(csRes.events[1]?.cwd).toBe('/proj2');
+    expect(csRes.events[1]?.gitBranch).toBeUndefined();
+  });
+
+  it('Claude P1.1 & P1.3: separates external dedupeKey/scopeHash by parent cwd and counts externalDispatchErrors', () => {
+    const ext1 = [
+      extUse('04-mcp-only', '/work/example', 'tool0', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('04-mcp-only', '/work/example', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+    const ext2 = [
+      extUse('04-mcp-only', '/work/other', 'tool0', ['dotnet', 'test', '--project', 'Example.Tests'], 'src', '2026-12-17T10:00:00Z', { gitBranch: 'feat/demo' }),
+      toolResult('04-mcp-only', '/work/other', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z', { gitBranch: 'feat/demo' }),
+    ].join('\n');
+
+    const distinctBatch = parseBatch([
+      { name: 'ext-1.jsonl', size: ext1.length, text: ext1 },
+      { name: 'ext-2.jsonl', size: ext2.length, text: ext2 },
+    ]);
+    expect(distinctBatch.externalCandidates).toHaveLength(2);
+    expect(distinctBatch.externalCandidates[0]?.dedupeKey).not.toBe(
+      distinctBatch.externalCandidates[1]?.dedupeKey
+    );
+    expect(distinctBatch.externalCandidates[0]?.scopeHash).not.toBe(
+      distinctBatch.externalCandidates[1]?.scopeHash
+    );
+
+    const dupBatch = parseBatch([
+      { name: 'ext-1a.jsonl', size: ext1.length, text: ext1 },
+      { name: 'ext-1b.jsonl', size: ext1.length, text: ext1 },
+    ]);
+    expect(dupBatch.externalCandidates[0]?.dedupeKey).toBe(
+      dupBatch.externalCandidates[1]?.dedupeKey
+    );
+
+    // mixedreceipt: queued + dispatch_error
+    const mixed = [
+      extUse('04-mcp-only', '/work/example', 'tool0', ['dotnet', 'test'], 'src', '2026-12-17T10:00:00Z'),
+      toolResult('04-mcp-only', '/work/example', 'tool0', false, 'job j0 queued', '2026-12-17T10:00:01Z'),
+      extUse('04-mcp-only', '/work/example', 'tool1', ['dotnet', 'test'], 'src', '2026-12-17T10:01:00Z'),
+      toolResult('04-mcp-only', '/work/example', 'tool1', true, 'dispatch rejected', '2026-12-17T10:01:01Z'),
+    ].join('\n');
+    const mixedRes = parseLogContent(mixed, 1, 'mixedreceipt.jsonl', 0, 'en');
+    expect(mixedRes.diagnostic.unconfirmedExternalCalls).toBe(2);
+    expect(mixedRes.diagnostic.externalDispatchErrors).toBe(1);
+    expect(mixedRes.diagnostic.reasons[0]).toContain('external run request');
+    expect(mixedRes.diagnostic.reasons[0]).toContain('dispatch error');
+    expect(mixedRes.diagnostic.reasons[0]).toContain('queued/unconfirmed');
+  });
+
+  it('Codex: isolates multi-session state (A -> B -> A), cwd git lookup, call_id collisions, CommandExecution, and external tool calls', () => {
+    const lines = [
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-A', cwd: '/repoA', model: 'model-A', git: { branch: 'branchA', commit: 'aaa111' } },
+      }),
+      // Call in cx-A with workdir /repoOther -> must NOT leak branchA/aaa111
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'shared-id',
+          arguments: { cmd: 'test-other', workdir: '/repoOther' },
+        },
+      }),
+      // Switch to cx-B with NO cwd/model/git
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-B' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'shared-id',
+          arguments: { cmd: 'test-B' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'shared-id',
+          output: 'Exit code: 0\nOutput:\nok B',
+        },
+      }),
+      // Return to cx-A -> completes cx-A's shared-id and restores model-A/branchA for /repoA
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-A' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:02Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'shared-id',
+          output: 'Exit code: 1\nOutput:\nfail A',
+        },
+      }),
+      // Switch back to cx-B: CommandExecution with same cmd/cwd/timestamp as cx-A must NOT dedupe against cx-A
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-B' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:02Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            id: 'ce-b-1',
+            type: 'CommandExecution',
+            command: ['/bin/bash', '-lc', 'test-other'],
+            cwd: '/repoOther',
+            exit_code: 0,
+            aggregated_output: 'ce B',
+          },
+        },
+      }),
+      // Third session cx-C sharing call_id 'shared-id' must NOT dedupe against cx-A or cx-B
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-C' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:00:02Z',
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            id: 'shared-id',
+            type: 'CommandExecution',
+            command: ['/bin/bash', '-lc', 'test-C'],
+            cwd: '/repoC',
+            exit_code: 0,
+            aggregated_output: 'ce C',
+          },
+        },
+      }),
+      // Switch back to cx-A for remaining collision & external checks
+      JSON.stringify({
+        type: 'session_meta',
+        payload: { id: 'cx-A' },
+      }),
+      // Non-shell function_call colliding with shell call_id in cx-A -> ambiguous, never PASS
+      JSON.stringify({
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'exec_command',
+          call_id: 'col-1',
+          arguments: { cmd: 'pytest' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'read_file',
+          call_id: 'col-1',
+          arguments: { path: 'a.ts' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:01:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'col-1',
+          output: 'Exit code: 0\nOutput:\nfile text',
+        },
+      }),
+      // mcp__pilot__run external candidate in cx-A
+      JSON.stringify({
+        timestamp: '2026-12-17T10:02:00Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call',
+          name: 'mcp__pilot__run',
+          call_id: 'ext-cx-1',
+          arguments: { command: ['pytest', '-q'], cwd: 'sub' },
+        },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-17T10:02:01Z',
+        type: 'response_item',
+        payload: {
+          type: 'function_call_output',
+          call_id: 'ext-cx-1',
+          output: 'job cx1 queued',
+        },
+      }),
+    ].join('\n');
+
+    const res = parseLogContent(lines, 1, 'codex-reg.jsonl');
+    const evB = res.events.find((e) => e.cmd === 'test-B')!;
+    expect(evB).toMatchObject({ sessionId: 'Codex/cx-B', cwd: '', model: null, ok: true, callOrder: 4, resultOrder: 5 });
+    expect(evB.gitBranch).toBeUndefined();
+
+    const evAOther = res.events.find((e) => e.sessionId === 'Codex/cx-A' && e.cmd === 'test-other')!;
+    expect(evAOther).toMatchObject({ cwd: '/repoOther', model: 'model-A', ok: false, callOrder: 2, resultOrder: 7 });
+    expect(evAOther.gitBranch).toBeUndefined();
+
+    const ceOther = res.events.find((e) => e.output === 'ce B')!;
+    expect(ceOther).toMatchObject({ sessionId: 'Codex/cx-B', callOrder: 9, resultOrder: 9 });
+
+    const ceC = res.events.find((e) => e.output === 'ce C')!;
+    expect(ceC).toMatchObject({ sessionId: 'Codex/cx-C', callId: 'shared-id', callOrder: 11, resultOrder: 11 });
+
+    const col = res.events.find((e) => e.callId === 'col-1')!;
+    expect(col).toMatchObject({ status: 'unknown', statusReason: 'ambiguous', ok: null, resultRef: null });
+
+    expect(res.externalCandidates).toHaveLength(1);
+    expect(res.externalCandidates[0]).toMatchObject({
+      agent: 'Codex',
+      outcome: 'queued',
+      hasParentCwd: true,
+      hasExplicitCwdOverride: true,
+      hasKnownParentBranch: true,
+    });
+  });
+
+  it('OpenCode: isolates git metadata per directory on location-switched/workdir and emits mcp__pilot__run as ExternalRunCandidate', () => {
+    const doc = {
+      info: {
+        id: 'oc-iso',
+        directory: '/root',
+        git: { branch: 'main', commit: '111aaa' },
+      },
+      messages: [
+        {
+          id: 'm1',
+          type: 'assistant',
+          time: { created: 1767036000000 },
+          content: [
+            {
+              type: 'tool',
+              id: 't1',
+              name: 'bash',
+              state: {
+                status: 'completed',
+                input: { command: 'test-sub', workdir: '/other-repo' },
+                metadata: { exit: 0 },
+                output: 'ok',
+              },
+              time: { created: 1767036000000, completed: 1767036001000 },
+            },
+            {
+              type: 'tool',
+              id: 'ext-oc-1',
+              name: 'mcp__pilot__run',
+              state: {
+                status: 'completed',
+                input: { command: ['pytest'], cwd: 'sub' },
+                output: 'job oc1 queued',
+              },
+              time: { created: 1767036002000, completed: 1767036003000 },
+            },
+            {
+              type: 'tool',
+              id: 'ext-oc-2',
+              name: 'mcp__pilot__run',
+              state: {
+                status: 'error',
+                input: { command: ['pytest'], cwd: 'sub' },
+                error: 'dispatch failed',
+              },
+              time: { created: 1767036004000, completed: 1767036005000 },
+            },
+          ],
+        },
+        {
+          id: 'm2',
+          type: 'location-switched',
+          location: { directory: '/switched-no-git' },
+          time: { created: 1767036006000 },
+        },
+        {
+          id: 'm3',
+          type: 'shell',
+          shellID: 'sh-1',
+          command: 'test-switched',
+          status: 'exited',
+          exit: 0,
+          output: { output: 'ok' },
+          time: { created: 1767036007000, completed: 1767036008000 },
+        },
+      ],
+    };
+
+    const res = parseLogContent(JSON.stringify(doc), 1, 'oc-iso.json');
+    expect(res.events).toHaveLength(2);
+    expect(res.events[0]).toMatchObject({ cwd: '/other-repo', callOrder: 1, resultOrder: 1 });
+    expect(res.events[0]?.gitBranch).toBeUndefined();
+    expect(res.events[1]).toMatchObject({ cwd: '/switched-no-git', callOrder: 3, resultOrder: 3 });
+    expect(res.events[1]?.gitBranch).toBeUndefined();
+
+    expect(res.externalCandidates).toHaveLength(2);
+    expect(res.externalCandidates[0]).toMatchObject({
+      agent: 'OpenCode',
+      outcome: 'queued',
+      hasParentCwd: true,
+      hasExplicitCwdOverride: true,
+      hasKnownParentBranch: true,
+    });
+    expect(res.externalCandidates[1]).toMatchObject({
+      agent: 'OpenCode',
+      outcome: 'dispatch_error',
+    });
+    expect(res.diagnostic.externalDispatchErrors).toBe(1);
+  });
+
+  it('Antigravity: isolates model, pending batches, and bgTasks by conversation_id and emits mcp__pilot__run as ExternalRunCandidate', () => {
+    const lines = [
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        conversation_id: 'conv-A',
+        model: 'model-A',
+        created_at: '2026-12-17T10:00:00Z',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'cmd-A', Cwd: '/a' } }],
+      }),
+      JSON.stringify({
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        conversation_id: 'conv-B',
+        model: 'model-B',
+        created_at: '2026-12-17T10:00:01Z',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: 'cmd-B', Cwd: '/b' } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: 'RUN_COMMAND',
+        conversation_id: 'conv-B',
+        status: 'DONE',
+        created_at: '2026-12-17T10:00:02Z',
+        content: 'Command exited with code 0.\n\nCommand output:\nok B',
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: 'RUN_COMMAND',
+        conversation_id: 'conv-A',
+        status: 'RUNNING',
+        created_at: '2026-12-17T10:00:03Z',
+        content: 'Background command started. Task id: shared-task\n',
+      }),
+      // SYSTEM_MESSAGE for conv-B must NOT resolve conv-A's bg task!
+      JSON.stringify({
+        step_index: 3,
+        type: 'SYSTEM_MESSAGE',
+        conversation_id: 'conv-B',
+        created_at: '2026-12-17T10:00:05Z',
+        content: 'Task id "shared-task" finished with result:\nCommand exited with code 0.\n\nCommand output:\nwrong',
+      }),
+      // External mcp__pilot__run call in conv-A
+      JSON.stringify({
+        step_index: 4,
+        type: 'PLANNER_RESPONSE',
+        conversation_id: 'conv-A',
+        created_at: '2026-12-17T10:00:10Z',
+        tool_calls: [{ name: 'mcp__pilot__run', args: { command: ['pytest'], cwd: 'sub' } }],
+      }),
+      JSON.stringify({
+        step_index: 5,
+        type: 'GENERIC',
+        conversation_id: 'conv-A',
+        status: 'DONE',
+        created_at: '2026-12-17T10:00:11Z',
+        content: 'job ag1 queued',
+      }),
+    ].join('\n');
+
+    const res = parseLogContent(lines, 1, 'ag-iso.jsonl');
+    const evB = res.events.find((e) => e.cmd === 'cmd-B')!;
+    expect(evB).toMatchObject({
+      sessionId: 'Antigravity/conv-B',
+      model: 'model-B',
+      ok: true,
+      callOrder: 2,
+      resultOrder: 3,
+    });
+
+    const evA = res.events.find((e) => e.cmd === 'cmd-A')!;
+    expect(evA).toMatchObject({
+      sessionId: 'Antigravity/conv-A',
+      model: 'model-A',
+      status: 'unknown',
+      statusReason: 'background_running',
+      ok: null,
+      callOrder: 1,
+      resultOrder: null,
+    });
+
+    expect(res.externalCandidates).toHaveLength(1);
+    expect(res.externalCandidates[0]).toMatchObject({
+      agent: 'Antigravity',
+      outcome: 'queued',
+      hasParentCwd: false,
+      hasExplicitCwdOverride: true,
+      resultRef: 'Строка 7',
+    });
+  });
+
+  it('distinguishes Claude tool_ok (is_error: false) from explicit numeric exit_zero in Codex/OpenCode/Antigravity', () => {
+    const claudeOk = [
+      JSON.stringify({
+        sessionId: 'cl-ok',
+        cwd: '/repo',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'pytest -q' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'cl-ok',
+        cwd: '/repo',
+        timestamp: '2026-12-17T10:00:01Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b1', is_error: false, content: '3 passed' }] },
+      }),
+    ].join('\n');
+    const clParsed = parseLogContent(claudeOk, 1, 'claude-ok.jsonl');
+    expect(clParsed.events[0]).toMatchObject({
+      status: 'ok',
+      ok: true,
+      statusReason: 'tool_ok',
+    });
+    expect(clParsed.events[0]?.statusReason).not.toBe('exit_zero');
+
+    const codexZero = [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'cx-0', cwd: '/repo' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c0', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+      JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c0', output: JSON.stringify({ output: 'ok', metadata: { exit_code: 0 } }) } }),
+    ].join('\n');
+    expect(parseLogContent(codexZero, 1, 'codex-0.jsonl').events[0]?.statusReason).toBe('exit_zero');
+
+    const opZero = JSON.stringify({
+      info: { id: 'op-0', directory: '/repo' },
+      messages: [
+        {
+          info: { role: 'assistant', time: { created: 1_700_000_000_000 } },
+          parts: [
+            { type: 'tool', tool: 'shell', callID: 'p0', state: { status: 'completed', metadata: { exit: 0 }, output: 'ok', input: { command: 'pytest -q' } } },
+          ],
+        },
+      ],
+    });
+    expect(parseLogContent(opZero, 1, 'op-0.json').events[0]?.statusReason).toBe('exit_zero');
+
+    const agZero = [
+      JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-17T10:00:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'pytest -q', Cwd: '/repo' } }] }),
+      JSON.stringify({ step_index: 2, type: 'RUN_COMMAND', status: 'DONE', created_at: '2026-12-17T10:00:01Z', content: 'Command exited with code 0.\n\nCommand output:\nok' }),
+    ].join('\n');
+    expect(parseLogContent(agZero, 1, 'ag-0.jsonl').events[0]?.statusReason).toBe('exit_zero');
   });
 });

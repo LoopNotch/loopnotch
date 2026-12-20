@@ -17,7 +17,14 @@ import {
   parseCcusageContent,
   sortGroupsWithCcusage,
 } from './ccusage/index';
-import { analyze, stripRawOutputsForUi } from './core/analyze';
+import { analyze, isProvablyAfter, stripRawOutputsForUi } from './core/analyze';
+import {
+  deduplicateExternalCandidates,
+  evaluateReviewFindings,
+  FINDINGS_RULE_VERSION,
+  renderFindingText,
+  selectTopNextAction,
+} from './core/findings';
 import type { AgentName, RunEvent, RunStatus, StatusReason } from './core/types';
 import { isVerificationCommand } from './core/verifyCmd';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from './demo/sampleData';
@@ -46,13 +53,17 @@ export {
   createAtlasDemoEvents,
   createDraftStore,
   createPriorityTutorialDemo,
+  deduplicateExternalCandidates,
   detectCcusageCandidate,
   detectSecrets,
+  evaluateReviewFindings,
+  FINDINGS_RULE_VERSION,
   formatTokenCount,
   formatUsd,
   generateHandoffText,
   getDefaultSelection,
   isOpenVerificationGroup,
+  isProvablyAfter,
   isVerificationCommand,
   matchCcusageToReport,
   normalizeCcusageAgent,
@@ -63,6 +74,8 @@ export {
   parseBatch,
   parseCcusageContent,
   parseLogContent,
+  renderFindingText,
+  selectTopNextAction,
   sortGroupsWithCcusage,
   stripRawOutputsForUi,
 };
@@ -98,6 +111,8 @@ function toCompatEvent(e: RunEvent): CompatEvent {
     fileName: e.fileName,
     ref: e.callRef,
     resultRef: e.resultRef,
+    ...(e.callOrder !== undefined ? { callOrder: e.callOrder } : {}),
+    ...(e.resultOrder !== undefined ? { resultOrder: e.resultOrder } : {}),
     gitBranch: e.gitBranch ?? null,
     gitCommit: e.gitCommit ?? null,
     gitDirty: e.gitDirty ?? null,
@@ -112,7 +127,7 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
     raw.status ?? (ok === true ? 'ok' : ok === false ? 'error' : 'unknown');
   const statusReason: StatusReason =
     raw.statusReason ??
-    (ok === true ? 'exit_zero' : ok === false ? 'exit_nonzero' : 'missing_status');
+    (ok === true ? 'tool_ok' : ok === false ? 'tool_error' : 'missing_status');
   const startedAt = raw.startedAt ?? raw.t;
   const ev: RunEvent = {
     agent: (raw.agent ?? 'Codex') as AgentName,
@@ -147,6 +162,12 @@ function fromCompatEvent(raw: Partial<CompatEvent> & { cmd: string; t: number })
   }
   if (raw.fileHash !== undefined) {
     ev.fileHash = raw.fileHash;
+  }
+  if (raw.callOrder !== undefined) {
+    ev.callOrder = raw.callOrder;
+  }
+  if (raw.resultOrder !== undefined) {
+    ev.resultOrder = raw.resultOrder;
   }
   return ev;
 }

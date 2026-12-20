@@ -14,6 +14,8 @@ import { Mark } from './Marks';
 interface CaseHandoffPanelProps {
   isDemo: boolean;
   group: CommandGroup;
+  externalCandidateCount?: number;
+  externalDispatchErrorCount?: number;
   draftStore: DraftStore;
   taskGoal: string;
   onTaskGoalChange: (goal: string) => void;
@@ -27,6 +29,8 @@ interface CaseHandoffPanelProps {
 export function CaseHandoffPanel({
   isDemo,
   group,
+  externalCandidateCount = 0,
+  externalDispatchErrorCount = 0,
   draftStore,
   taskGoal,
   onTaskGoalChange,
@@ -49,6 +53,8 @@ export function CaseHandoffPanel({
         taskGoal,
         customLabel,
         locale,
+        externalCandidateCount,
+        externalDispatchErrorCount,
       })
     : null;
 

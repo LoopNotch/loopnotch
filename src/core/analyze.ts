@@ -61,17 +61,75 @@ function effectiveCheckSeverity(c: CheckAssessment): number {
   return FRESHNESS_SEVERITY[c.freshness];
 }
 
+function compareOptionalOrder(a?: number | null, b?: number | null): number {
+  const aFinite = typeof a === 'number' && Number.isFinite(a);
+  const bFinite = typeof b === 'number' && Number.isFinite(b);
+  if (aFinite && bFinite) {
+    return a - b;
+  }
+  if (aFinite !== bFinite) {
+    return aFinite ? -1 : 1;
+  }
+  return 0;
+}
+
+const AMBIGUOUS_STATUS_SEVERITY: Record<RunEvent['status'], number> = {
+  error: 0,
+  unknown: 1,
+  canceled: 2,
+  ok: 3,
+};
+
+function compareStableEventKey(a: RunEvent, b: RunEvent): number {
+  const sidDiff = a.sessionId.localeCompare(b.sessionId);
+  if (sidDiff !== 0) return sidDiff;
+  const hashDiff = (a.fileHash ?? '').localeCompare(b.fileHash ?? '');
+  if (hashDiff !== 0) return hashDiff;
+  if (a.fileHash && a.fileHash === b.fileHash) {
+    const callOrderDiff = compareOptionalOrder(a.callOrder, b.callOrder);
+    if (callOrderDiff !== 0) return callOrderDiff;
+    const resultOrderDiff = compareOptionalOrder(a.resultOrder, b.resultOrder);
+    if (resultOrderDiff !== 0) return resultOrderDiff;
+  }
+  const callDiff = a.callId.localeCompare(b.callId);
+  if (callDiff !== 0) return callDiff;
+  const cmdDiff = a.cmd.localeCompare(b.cmd);
+  if (cmdDiff !== 0) return cmdDiff;
+  const cwdDiff = a.cwd.localeCompare(b.cwd);
+  if (cwdDiff !== 0) return cwdDiff;
+  const refDiff = a.callRef.localeCompare(b.callRef);
+  if (refDiff !== 0) return refDiff;
+  return a.fileSlot - b.fileSlot;
+}
+
 function compareEvents(a: RunEvent, b: RunEvent): number {
   if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
   const aComp = a.completedAt ?? Number.MAX_SAFE_INTEGER;
   const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
   if (aComp !== bComp) return aComp - bComp;
-  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
-  return a.callRef.localeCompare(b.callRef);
+  return compareStableEventKey(a, b);
 }
 
 function outcomeTime(e: RunEvent): number {
   return e.completedAt !== null && e.completedAt >= e.startedAt ? e.completedAt : e.startedAt;
+}
+
+export function isProvablyAfter(later: RunEvent, earlier: RunEvent): boolean {
+  const outLater = outcomeTime(later);
+  const outEarlier = outcomeTime(earlier);
+  if (outLater > outEarlier) return true;
+  if (outLater < outEarlier) return false;
+  return (
+    later.sessionId !== '' &&
+    later.sessionId === earlier.sessionId &&
+    Boolean(later.fileHash) &&
+    later.fileHash === earlier.fileHash &&
+    typeof earlier.resultOrder === 'number' &&
+    Number.isFinite(earlier.resultOrder) &&
+    typeof later.callOrder === 'number' &&
+    Number.isFinite(later.callOrder) &&
+    earlier.resultOrder < later.callOrder
+  );
 }
 
 function compareByCompletion(a: RunEvent, b: RunEvent): number {
@@ -79,20 +137,18 @@ function compareByCompletion(a: RunEvent, b: RunEvent): number {
   const bOut = outcomeTime(b);
   if (aOut !== bOut) return aOut - bOut;
   if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
-  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
-  return a.callRef.localeCompare(b.callRef);
+  return compareStableEventKey(a, b);
 }
 
-function detectSuccessBetweenFailures(runsByCompletion: RunEvent[]): boolean {
-  let seenFail = false;
-  let seenPassAfterFail = false;
-  for (const r of runsByCompletion) {
-    if (r.status === 'error') {
-      if (seenPassAfterFail) return true;
-      seenFail = true;
-    } else if (r.status === 'ok' && seenFail) {
-      seenPassAfterFail = true;
-    }
+function detectSuccessBetweenFailures(runs: RunEvent[]): boolean {
+  const errors = runs.filter((r) => r.status === 'error');
+  if (errors.length < 2) return false;
+  for (const pass of runs) {
+    if (pass.status !== 'ok') continue;
+    const hasEarlierErr = errors.some((err1) => isProvablyAfter(pass, err1));
+    if (!hasEarlierErr) continue;
+    const hasLaterErr = errors.some((err2) => isProvablyAfter(err2, pass));
+    if (hasLaterErr) return true;
   }
   return false;
 }
@@ -208,11 +264,13 @@ function resolveProjectGitState(scopeEvents: RunEvent[]): {
   const ordered = [...scopeEvents].sort(compareForProjectGitState);
 
   let latestGitBranch: string | null = null;
+  let branchWinner: RunEvent | null = null;
   for (let i = ordered.length - 1; i >= 0; i--) {
     const e = ordered[i]!;
     const branch = normBranch(e.gitBranch);
     if (branch) {
       latestGitBranch = branch;
+      branchWinner = e;
       break;
     }
     if (isBranchInvalidatingEvent(e)) {
@@ -220,7 +278,24 @@ function resolveProjectGitState(scopeEvents: RunEvent[]): {
     }
   }
 
+  if (latestGitBranch !== null && branchWinner !== null) {
+    const wOut = outcomeTime(branchWinner);
+    const wGit = isGitTimelineEvent(branchWinner);
+    const hasBranchConflict = ordered.some((e) => {
+      if (e.sessionId === branchWinner!.sessionId) return false;
+      if (e.startedAt !== branchWinner!.startedAt) return false;
+      if (outcomeTime(e) !== wOut) return false;
+      if (isGitTimelineEvent(e) !== wGit) return false;
+      const eb = normBranch(e.gitBranch);
+      return eb !== null && eb !== latestGitBranch;
+    });
+    if (hasBranchConflict) {
+      latestGitBranch = null;
+    }
+  }
+
   let latestGitCommit: string | null = null;
+  let commitWinner: RunEvent | null = null;
   for (let i = ordered.length - 1; i >= 0; i--) {
     const e = ordered[i]!;
     const branch = normBranch(e.gitBranch);
@@ -232,10 +307,28 @@ function resolveProjectGitState(scopeEvents: RunEvent[]): {
     }
     if (commit) {
       latestGitCommit = commit;
+      commitWinner = e;
       break;
     }
     if (isBranchInvalidatingEvent(e) || isCommitInvalidatingEvent(e)) {
       break;
+    }
+  }
+
+  if (latestGitCommit !== null && commitWinner !== null) {
+    const wOut = outcomeTime(commitWinner);
+    const wGit = isGitTimelineEvent(commitWinner);
+    const hasCommitConflict = ordered.some((e) => {
+      if (e.sessionId === commitWinner!.sessionId) return false;
+      if (e.startedAt !== commitWinner!.startedAt) return false;
+      if (outcomeTime(e) !== wOut) return false;
+      if (isGitTimelineEvent(e) !== wGit) return false;
+      const ec =
+        typeof e.gitCommit === 'string' && e.gitCommit.trim() ? e.gitCommit.trim() : null;
+      return ec !== null && !commitsMatch(ec, latestGitCommit!);
+    });
+    if (hasCommitConflict) {
+      latestGitCommit = null;
     }
   }
 
@@ -252,6 +345,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
   for (const e of sorted) {
     const dedupeKey = JSON.stringify([
       e.agent,
+      e.sessionIdSource === 'explicit' ? e.sessionId : '',
       e.callId || e.sessionId,
       e.startedAt,
       e.cmd,
@@ -406,7 +500,17 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
     const hasParallelRuns = runs.some((r) => r.parallelOverlap === true);
 
     const runsByCompletion = [...runs].sort(compareByCompletion);
-    const last = runsByCompletion[runsByCompletion.length - 1]!;
+    const frontier = runs.filter(
+      (r) => !runs.some((other) => other !== r && isProvablyAfter(other, r))
+    );
+    const hasAmbiguousOrder = new Set(frontier.map((r) => r.status)).size > 1;
+    const last = hasAmbiguousOrder
+      ? [...frontier].sort((a, b) => {
+          const sevDiff = AMBIGUOUS_STATUS_SEVERITY[a.status] - AMBIGUOUS_STATUS_SEVERITY[b.status];
+          if (sevDiff !== 0) return sevDiff;
+          return compareByCompletion(a, b);
+        })[0]!
+      : runsByCompletion[runsByCompletion.length - 1]!;
 
     let failCount = 0;
     let passCount = 0;
@@ -539,13 +643,17 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
     const withinSession = runs.length > 1 && sessionCount === 1;
     const modelSwitched = modelsUsed.length > 1;
     const hasMixedBranches = branches.length > 1;
-    const successBetweenFailures = detectSuccessBetweenFailures(runsByCompletion);
+    const successBetweenFailures = detectSuccessBetweenFailures(runs);
+
+    if (hasAmbiguousOrder) {
+      agents.sort((a, b) => a.localeCompare(b));
+    }
 
     let successOnDifferentBranch = false;
     let recoveredAfterFailure = false;
     let recoveryBranchComparison: BranchComparison | null = null;
     let recoveryBranchMissingSide: MissingBranchSide = null;
-    if (last.status === 'ok' && failCount > 0) {
+    if (!hasAmbiguousOrder && last.status === 'ok' && failCount > 0) {
       const lastBranch = normBranch(last.gitBranch);
       const failedBranches = new Set<string>();
       let hasUnknownErrorBranch = false;
@@ -563,29 +671,21 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       let hasUnconfirmedKnownBranchWithUnknownPass = false;
       let hasConfirmedDifferentBranch = false;
       for (const b of failedBranches) {
-        let lastErrIdx = -1;
-        for (let i = runsByCompletion.length - 1; i >= 0; i--) {
-          const r = runsByCompletion[i]!;
-          if (r.status === 'error' && normBranch(r.gitBranch) === b) {
-            lastErrIdx = i;
-            break;
-          }
-        }
-        let hasSubsequentOkOnB = false;
-        let hasSubsequentUnknownOk = false;
-        for (let i = lastErrIdx + 1; i < runsByCompletion.length; i++) {
-          const r = runsByCompletion[i]!;
-          if (r.status === 'ok') {
-            const rb = normBranch(r.gitBranch);
-            if (rb === b) {
-              hasSubsequentOkOnB = true;
-              break;
-            }
-            if (rb === null) {
-              hasSubsequentUnknownOk = true;
-            }
-          }
-        }
+        const errorsOnB = runs.filter((r) => r.status === 'error' && normBranch(r.gitBranch) === b);
+        const hasSubsequentOkOnB = runs.some(
+          (okRun) =>
+            okRun.status === 'ok' &&
+            normBranch(okRun.gitBranch) === b &&
+            errorsOnB.every((errRun) => isProvablyAfter(okRun, errRun))
+        );
+        const hasSubsequentUnknownOk =
+          !hasSubsequentOkOnB &&
+          runs.some(
+            (okRun) =>
+              okRun.status === 'ok' &&
+              normBranch(okRun.gitBranch) === null &&
+              errorsOnB.every((errRun) => isProvablyAfter(okRun, errRun))
+          );
         if (!hasSubsequentOkOnB) {
           if (hasSubsequentUnknownOk) {
             hasUnconfirmedKnownBranchWithUnknownPass = true;
@@ -622,42 +722,46 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
     let passedOnDifferentBranch = false;
     let regressionBranchComparison: BranchComparison | null = null;
     let regressionBranchMissingSide: MissingBranchSide = null;
-    if (last.status === 'error' && passCount > 0) {
+    if (!hasAmbiguousOrder && last.status === 'error' && passCount > 0) {
       const lastBranch = normBranch(last.gitBranch);
-      const okRuns = runsByCompletion.filter((r) => r.status === 'ok');
-      const hasSameBranchPass =
-        lastBranch !== null && okRuns.some((r) => normBranch(r.gitBranch) === lastBranch);
-      const hasUnknownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) === null);
-      const hasKnownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) !== null);
+      const okRuns = runs.filter((r) => r.status === 'ok' && isProvablyAfter(last, r));
+      if (okRuns.length > 0) {
+        const hasSameBranchPass =
+          lastBranch !== null && okRuns.some((r) => normBranch(r.gitBranch) === lastBranch);
+        const hasUnknownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) === null);
+        const hasKnownPassBranch = okRuns.some((r) => normBranch(r.gitBranch) !== null);
 
-      if (hasSameBranchPass) {
-        regressionBranchComparison = 'same';
-        regressionBranchMissingSide = null;
-        regressedAfterSuccess = true;
-        passedOnDifferentBranch = false;
-      } else if (lastBranch !== null && !hasUnknownPassBranch) {
-        regressionBranchComparison = 'different';
-        regressionBranchMissingSide = null;
-        regressedAfterSuccess = false;
-        passedOnDifferentBranch = true;
-      } else {
-        regressionBranchComparison = 'unknown';
-        regressionBranchMissingSide =
-          lastBranch === null ? (hasKnownPassBranch ? 'error' : 'both') : 'pass';
-        regressedAfterSuccess = true;
-        passedOnDifferentBranch = false;
+        if (hasSameBranchPass) {
+          regressionBranchComparison = 'same';
+          regressionBranchMissingSide = null;
+          regressedAfterSuccess = true;
+          passedOnDifferentBranch = false;
+        } else if (lastBranch !== null && !hasUnknownPassBranch) {
+          regressionBranchComparison = 'different';
+          regressionBranchMissingSide = null;
+          regressedAfterSuccess = false;
+          passedOnDifferentBranch = true;
+        } else {
+          regressionBranchComparison = 'unknown';
+          regressionBranchMissingSide =
+            lastBranch === null ? (hasKnownPassBranch ? 'error' : 'both') : 'pass';
+          regressedAfterSuccess = true;
+          passedOnDifferentBranch = false;
+        }
       }
     }
 
-    const { classification, priority } = classifyGroup({
-      runCount: runs.length,
-      lastStatus: last.status,
-      match,
-      regressedAfterSuccess,
-      successOnDifferentBranch,
-      distinctErrorCount,
-      failCount,
-    });
+    const { classification, priority } = hasAmbiguousOrder
+      ? { classification: 'ambiguous_order' as CaseClassification, priority: 22 }
+      : classifyGroup({
+          runCount: runs.length,
+          lastStatus: last.status,
+          match,
+          regressedAfterSuccess,
+          successOnDifferentBranch,
+          distinctErrorCount,
+          failCount,
+        });
 
     const isVerificationCheck = isVerificationCommand(bucket.cmd);
 
@@ -703,6 +807,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       isVerificationCheck,
       freshness: null,
       hasParallelRuns,
+      hasAmbiguousOrder,
       hasTruncatedError,
       hasEmptyError,
       hasTooLargeError,
@@ -753,13 +858,15 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       }
       const checkBranch = g.last.gitBranch ?? null;
       const checkCommit = g.last.gitCommit ?? null;
-      const freshness = computeCheckFreshness({
-        lastStatus: g.last.status,
-        checkBranch,
-        checkCommit,
-        projectLatestBranch: latestGitBranch,
-        projectLatestCommit: latestGitCommit,
-      });
+      const freshness = g.hasAmbiguousOrder
+        ? 'needs_attention'
+        : computeCheckFreshness({
+            lastStatus: g.last.status,
+            checkBranch,
+            checkCommit,
+            projectLatestBranch: latestGitBranch,
+            projectLatestCommit: latestGitCommit,
+          });
       g.freshness = freshness;
       const lastVerified = lastVerifiedByScope.get(scope);
       if (lastVerified && lastVerified.groupKey === g.key) {
@@ -767,13 +874,16 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         lastVerified.successOnDifferentBranch = g.successOnDifferentBranch;
         lastVerified.recoveryBranchComparison = g.recoveryBranchComparison;
         lastVerified.recoveryBranchMissingSide = g.recoveryBranchMissingSide;
+        if (g.hasAmbiguousOrder) {
+          lastVerified.ambiguousOrder = true;
+        }
       }
       checks.push({
         groupKey: g.key,
         groupNumber: g.number,
         projectId,
         cmd: g.cmd,
-        lastStatus: g.last.status,
+        lastStatus: g.hasAmbiguousOrder ? 'unknown' : g.last.status,
         lastAgent: g.last.agent,
         startedAt: g.last.startedAt,
         completedAt: g.last.completedAt,
@@ -786,6 +896,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         recoveryBranchComparison: g.recoveryBranchComparison,
         recoveryBranchMissingSide: g.recoveryBranchMissingSide,
         uncommittedCaveat: true,
+        ...(g.hasAmbiguousOrder ? { hasAmbiguousOrder: true } : {}),
       });
     }
 
@@ -805,7 +916,9 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       cwdDisplay: scopeKind === 'cwd' ? scope : null,
       groupCount: projectGroups.length,
       repeatedCount: projectGroups.filter((g) => g.runs.length > 1).length,
-      unresolvedErrorCount: projectGroups.filter((g) => g.last.status === 'error').length,
+      unresolvedErrorCount: projectGroups.filter(
+        (g) => g.last.status === 'error' || (g.hasAmbiguousOrder && g.failCount > 0)
+      ).length,
       lastVerifiedCheck: lastVerifiedByScope.get(scope) ?? null,
       latestGitBranch,
       latestGitCommit,

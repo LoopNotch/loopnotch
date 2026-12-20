@@ -13,6 +13,7 @@ export type RunStatus = 'ok' | 'error' | 'unknown' | 'canceled';
 export type StatusReason =
   | 'exit_zero'
   | 'exit_nonzero'
+  | 'tool_ok'
   | 'tool_error'
   | 'missing_status'
   | 'background_running'
@@ -40,6 +41,7 @@ export interface VerifiedCheckRef {
   successOnDifferentBranch?: boolean;
   recoveryBranchComparison?: BranchComparison | null;
   recoveryBranchMissingSide?: MissingBranchSide;
+  ambiguousOrder?: boolean;
 }
 
 export interface RunEvent {
@@ -67,6 +69,8 @@ export interface RunEvent {
   fileName: string;
   callRef: string;
   resultRef: string | null;
+  callOrder?: number;
+  resultOrder?: number | null;
   previousCheck?: VerifiedCheckRef | null;
   gitBranch?: string | null;
   gitCommit?: string | null;
@@ -76,6 +80,31 @@ export interface RunEvent {
 }
 
 export type FileDiagnosticStatus = 'ok' | 'partial' | 'no_commands' | 'unreadable';
+
+export type ExternalRunOutcome =
+  | 'queued'
+  | 'accepted_no_result'
+  | 'dispatch_error'
+  | 'unpaired_request'
+  | 'no_result';
+
+export interface ExternalRunCandidate {
+  id: string;
+  agent: AgentName;
+  toolName: string;
+  sessionHash: string;
+  scopeHash: string;
+  hasParentCwd: boolean;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  completedAt: number | null;
+  fileSlot: number;
+  callRef: string;
+  resultRef: string | null;
+  outcome: ExternalRunOutcome;
+  dedupeKey: string;
+}
 
 export interface FileDiagnostic {
   slot: number;
@@ -89,6 +118,9 @@ export interface FileDiagnostic {
   badLines: number;
   skippedCalls: number;
   truncatedOutputs: number;
+  unconfirmedExternalCalls: number;
+  externalDispatchErrors?: number;
+  recognizedRecords?: number;
   duplicateFile: boolean;
   reasons: string[];
 }
@@ -99,6 +131,8 @@ export interface ParseFileResult {
   fileHash: string;
   bad: number;
   skip: number;
+  unconfirmedExternalCalls: number;
+  externalCandidates: ExternalRunCandidate[];
   format: string;
 }
 
@@ -111,6 +145,7 @@ export interface BatchInputFile {
 export interface ParseBatchResult {
   events: RunEvent[];
   diagnostics: FileDiagnostic[];
+  externalCandidates: ExternalRunCandidate[];
   rejectedReason: string | null;
 }
 
@@ -156,11 +191,13 @@ export interface CheckAssessment {
   recoveryBranchComparison: BranchComparison | null;
   recoveryBranchMissingSide: MissingBranchSide;
   uncommittedCaveat: boolean;
+  hasAmbiguousOrder?: boolean;
 }
 
 export type CaseClassification =
   | 'repeated_error'
   | 'regressed_after_success'
+  | 'ambiguous_order'
   | 'cross_branch_unconfirmed'
   | 'different_errors'
   | 'single_error_repeat'
@@ -212,6 +249,7 @@ export interface CommandGroup {
   isVerificationCheck: boolean;
   freshness: CheckFreshness | null;
   hasParallelRuns: boolean;
+  hasAmbiguousOrder: boolean;
   hasTruncatedError: boolean;
   hasEmptyError: boolean;
   hasTooLargeError: boolean;

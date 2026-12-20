@@ -1,22 +1,16 @@
-**A failed command chain can still change branches.** LoopNotch 0.4.2 clears stale branch and commit information in more Git workflows, so a later passing test on an unknown branch leaves the original failure open.
+**Which check should you rerun first?** Open [LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) in a desktop browser and try the built-in Atlas example. Follow the evidence from the recommended check to the runs on the timeline.
 
-### Try it
+### What's new
 
-1. Download [LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.2/LoopNotch.html) and open it locally in a desktop browser.
-2. Import the [seven-line synthetic Codex example](https://loopnotch.github.io/branch-switch/). No account or real project logs are required.
-3. Compare the two test runs. The first failed on `feat/auth-refresh`. The second passed after a possible branch switch. Its branch is unknown, so one check remains unresolved.
+- Each finding shows the rule it matched, the runs behind it and any missing evidence. Optional ccusage data can break ties between equally urgent checks.
+- A passing run on a different or unknown branch leaves the original failure open. Handoffs distinguish completed runs from suggested next steps, even when only an intermediate run lacks branch information.
+- Claude Code requests for `mcp__pilot__run` appear separately. A queued or accepted request has no confirmed test result.
+- Import order no longer decides between otherwise tied runs. The repeat filter points to **All commands** for single-run open checks.
 
-### What changed
+### Files and limits
 
-- Handle compound commands such as `git switch -q main && pytest -q` even if the final program fails, and switches before a semicolon such as `git switch -q main; echo ready`.
-- Distinguish `git checkout main --` from file restores such as `git checkout -- file`.
-- Recognize a single literal shell wrapper such as `bash -lc "git switch -q main"`.
-- Keep late results from earlier commands from restoring outdated Git context.
+Download the HTML alone, or choose the ZIP for the guide and sample logs. Verify downloads against `SHA256SUMS.txt`. Analysis runs locally, including offline. Review any handoff you edit before sharing it. Please keep private logs out of public issues.
 
-### Limits
+LoopNotch reads selected logs only. It cannot inspect your working tree or reliably infer Git changes inside arbitrary shell scripts. External request detection is limited to the tool named above. Pro is a proposal, with no paid features in this release.
 
-A chain’s final exit code may hide the result of an earlier command. LoopNotch can mark the branch unknown even if that switch failed. Complex scripts, pipelines, `||`, dynamic substitutions and nested shells are outside the supported grammar. Check the actual branch and commit before relying on such logs.
-
-The ZIP includes the standalone HTML, sample logs, documentation and engine checks. Verify downloads against `SHA256SUMS.txt`.
-
-[Source](https://github.com/LoopNotch/loopnotch/tree/v0.4.2) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.4.2/LICENSE) · [Share feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
+[Guide](https://loopnotch.github.io/guide.html) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.5.0/LICENSE) · [Feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)

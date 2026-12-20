@@ -136,10 +136,15 @@ export function ChecksOverview({
                       false,
                       dict
                     );
-                const statusTone = getStatusTone(check.lastStatus);
+                const isAmbiguousOrder = Boolean(check.hasAmbiguousOrder);
+                const statusTone = isAmbiguousOrder
+                  ? 'warning'
+                  : getStatusTone(check.lastStatus);
                 const hasUnknownBranch = isUnconfirmedRecoveryBranch(check);
                 const hasBranchAmbiguity =
-                  check.successOnDifferentBranch || hasUnknownBranch;
+                  check.successOnDifferentBranch ||
+                  hasUnknownBranch ||
+                  isAmbiguousOrder;
                 const qualifyFreshness =
                   hasBranchAmbiguity &&
                   (check.freshness === 'matches_known_version' ||
@@ -219,8 +224,17 @@ export function ChecksOverview({
                       <span
                         className={`status-badge is-compact tone-${statusTone}`}
                       >
-                        <StatusIcon status={check.lastStatus} size={12} />
-                        <span>{dict.statuses[check.lastStatus]}</span>
+                        {isAmbiguousOrder ? (
+                          <>
+                            <WarningIcon size={12} />
+                            <span>{dict.classifications.ambiguous_order}</span>
+                          </>
+                        ) : (
+                          <>
+                            <StatusIcon status={check.lastStatus} size={12} />
+                            <span>{dict.statuses[check.lastStatus]}</span>
+                          </>
+                        )}
                       </span>
                     </td>
 

@@ -50,6 +50,8 @@ export function mapClassificationToBadge(
       return 'repeated_error';
     case 'regressed_after_success':
       return 'regressed_after_success';
+    case 'ambiguous_order':
+      return 'ambiguous_order';
     case 'cross_branch_unconfirmed':
       return 'cross_branch_unconfirmed';
     case 'different_errors':
@@ -128,6 +130,7 @@ export function toSafeCaseFact(
     hasMixedBranches: group.hasMixedBranches ?? false,
     freshness: group.freshness ?? null,
     hasParallelRuns: group.hasParallelRuns ?? false,
+    hasAmbiguousOrder: group.hasAmbiguousOrder ?? false,
     hasTruncatedError: group.hasTruncatedError,
     hasEmptyError: group.hasEmptyError,
     hasTooLargeError: group.hasTooLargeError ?? false,
@@ -151,6 +154,7 @@ export function toSafeVerifiedCheckFact(
     successOnDifferentBranch: check.successOnDifferentBranch ?? false,
     recoveryBranchComparison: check.recoveryBranchComparison ?? null,
     recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
+    ...(check.ambiguousOrder ? { ambiguousOrder: true } : {}),
   };
 }
 
@@ -177,5 +181,6 @@ export function toSafeCheckRow(
     recoveryBranchComparison: check.recoveryBranchComparison ?? null,
     recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
     uncommittedCaveat: check.uncommittedCaveat,
+    hasAmbiguousOrder: Boolean(check.hasAmbiguousOrder),
   };
 }

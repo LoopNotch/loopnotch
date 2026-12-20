@@ -8,12 +8,17 @@ import {
   parseTimestamp,
 } from '../core/normalize';
 import type {
+  AgentName,
+  ExternalRunCandidate,
+  ExternalRunOutcome,
   GitMetadataSource,
   RunEvent,
   RunStatus,
   SessionIdSource,
   StatusReason,
 } from '../core/types';
+
+export const OBSERVED_EXTERNAL_RUN_TOOLS = new Set(['mcp__pilot__run']);
 
 const SHELL_TOOL_NAMES = new Set([
   'exec_command',
@@ -23,7 +28,111 @@ const SHELL_TOOL_NAMES = new Set([
   'container.exec',
 ]);
 
-interface PendingCodexCall {
+export function extractExternalCommandJson(input: Record<string, unknown>): string | null {
+  const rawCmd = input.command;
+  if (Array.isArray(rawCmd)) {
+    if (rawCmd.length === 0) {
+      return null;
+    }
+    const parts: string[] = [];
+    for (const part of rawCmd) {
+      if (typeof part !== 'string' || !part.trim()) {
+        return null;
+      }
+      parts.push(part);
+    }
+    return JSON.stringify(parts);
+  }
+  if (typeof rawCmd === 'string' && rawCmd.trim()) {
+    return JSON.stringify(rawCmd.trim());
+  }
+  return null;
+}
+
+export function computeExternalDedupeKey(params: {
+  agent: AgentName;
+  sessionId: string;
+  cwd: string;
+  callId: string;
+  startedAt: number;
+  toolName: string;
+  commandJson: string;
+  inputCwd: string;
+}): string {
+  return fnv1aHash(
+    JSON.stringify([
+      params.agent,
+      params.sessionId,
+      params.cwd,
+      params.callId,
+      params.startedAt,
+      params.toolName,
+      params.commandJson,
+      params.inputCwd,
+    ])
+  );
+}
+
+export function buildExternalCandidate(params: {
+  agent: AgentName;
+  toolName: string;
+  sessionId: string;
+  cwd: string;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  callRef: string;
+  dedupeKey: string;
+  slot: number;
+  outcome: ExternalRunOutcome;
+  completedAt: number | null;
+  resultRef: string | null;
+}): ExternalRunCandidate {
+  const scopedSessionId = `${params.agent}/${params.sessionId}`;
+  const scopeRaw = params.cwd || scopedSessionId;
+  return {
+    id: `ext-${params.dedupeKey}`,
+    agent: params.agent,
+    toolName: params.toolName,
+    sessionHash: fnv1aHash(scopedSessionId),
+    scopeHash: fnv1aHash(scopeRaw),
+    hasParentCwd: params.cwd.length > 0,
+    hasExplicitCwdOverride: params.hasExplicitCwdOverride,
+    hasKnownParentBranch: params.hasKnownParentBranch,
+    startedAt: params.startedAt,
+    completedAt: params.completedAt,
+    fileSlot: params.slot,
+    callRef: params.callRef,
+    resultRef: params.resultRef,
+    outcome: params.outcome,
+    dedupeKey: params.dedupeKey,
+  };
+}
+
+interface CodexGitState {
+  branch: string | null;
+  commit: string | null;
+  source: GitMetadataSource;
+  hasTurnContextGit: boolean;
+  hasFreshTurnGit: boolean;
+}
+
+interface PendingTurnGit {
+  baseCwd: string;
+  branch: string | null;
+  commit: string | null;
+}
+
+interface CodexSessionState {
+  cwd: string;
+  model: string | null;
+  gitByCwd: Map<string, CodexGitState>;
+  pendingTurnGit: PendingTurnGit | null;
+}
+
+interface PendingCodexShellEntry {
+  kind: 'shell';
+  callId: string;
   sessionId: string;
   rawSessionId: string | null;
   sessionIdSource: SessionIdSource;
@@ -31,11 +140,42 @@ interface PendingCodexCall {
   cmd: string;
   startedAt: number;
   callRef: string;
+  callOrder: number;
   model: string | null;
   gitBranch: string | null;
   gitCommit: string | null;
   gitSource: GitMetadataSource;
+  ambiguousCollision: boolean;
 }
+
+interface PendingCodexExternalEntry {
+  kind: 'external';
+  callId: string;
+  toolName: string;
+  sessionId: string;
+  cwd: string;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  callRef: string;
+  dedupeKey: string;
+  ambiguousCollision: boolean;
+}
+
+interface PendingCodexOtherEntry {
+  kind: 'other';
+  sessionId: string;
+  cwd: string;
+  callId: string;
+  toolName: string;
+  startedAt: number;
+  ambiguousCollision: boolean;
+}
+
+type PendingCodexEntry =
+  | PendingCodexShellEntry
+  | PendingCodexExternalEntry
+  | PendingCodexOtherEntry;
 
 export interface AdapterStreamResult {
   detected: boolean;
@@ -43,6 +183,8 @@ export interface AdapterStreamResult {
   events: RunEvent[];
   skippedCalls: number;
   truncatedOutputs: number;
+  externalCandidates?: ExternalRunCandidate[];
+  recognizedRecords?: number;
 }
 
 export interface JsonlAdapterParser {
@@ -85,6 +227,48 @@ function extractGitMeta(gitObj: unknown): {
   return { branch, commit: rawCommit };
 }
 
+function isSameOrSubpath(child: string, parent: string): boolean {
+  if (!child || !parent) {
+    return false;
+  }
+  const normChild = child.replace(/\\/g, '/').replace(/\/+$/, '');
+  const normParent = parent.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/(^|\/)\.\.(\/|$)/.test(normChild) || /(^|\/)\.\.(\/|$)/.test(normParent)) {
+    return false;
+  }
+  if (normChild === normParent) {
+    return true;
+  }
+  return normChild.startsWith(`${normParent}/`);
+}
+
+function extractRawOutputText(output: unknown): string {
+  if (typeof output === 'string') {
+    return output;
+  }
+  if (Array.isArray(output)) {
+    return output
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (isRecord(item) && typeof item.text === 'string') return item.text;
+        return '';
+      })
+      .join('\n');
+  }
+  if (isRecord(output)) {
+    if (typeof output.output === 'string') {
+      return output.output;
+    }
+    if (typeof output.text === 'string') {
+      return output.text;
+    }
+    if (typeof output.error === 'string') {
+      return output.error;
+    }
+  }
+  return '';
+}
+
 function resolveCommandExecutionStatus(
   item: Record<string, unknown>
 ): { status: RunStatus; ok: boolean | null; statusReason: StatusReason } {
@@ -107,9 +291,12 @@ function resolveCommandExecutionStatus(
 }
 
 function matchesCommandExecution(
-  a: { callId: string; cwd: string; cmd: string; completedAt: number | null },
-  b: { callId: string; cwd: string; cmd: string; completedAt: number | null }
+  a: { sessionId: string; callId: string; cwd: string; cmd: string; completedAt: number | null },
+  b: { sessionId: string; callId: string; cwd: string; cmd: string; completedAt: number | null }
 ): boolean {
+  if (a.sessionId !== b.sessionId) {
+    return false;
+  }
   if (a.callId === b.callId) {
     return true;
   }
@@ -129,55 +316,144 @@ export function createCodexParser(
   fileHash: string
 ): JsonlAdapterParser {
   const events: RunEvent[] = [];
-  const pending = new Map<string, PendingCodexCall>();
+  const pendingByKey = new Map<string, PendingCodexEntry[]>();
+  const seenExternalKeys = new Set<string>();
+  const externalCandidates: ExternalRunCandidate[] = [];
   const commandExecutionEvents = new Set<RunEvent>();
+  const sessionStates = new Map<string, CodexSessionState>();
 
   let detected = false;
   let currentSessionId = '';
-  let currentCwd = '';
-  let currentModel: string | null = null;
-  let currentGitBranch: string | null = null;
-  let currentGitCommit: string | null = null;
-  let currentGitSource: GitMetadataSource = null;
-  let hasTurnContextGit = false;
-  let hasFreshTurnGit = false;
   let skippedCalls = 0;
+  let recognizedRecords = 0;
 
-  const updateGitFromMeta = (gitObj: unknown, isTurnContext: boolean) => {
+  const getSessionState = (sessionId: string): CodexSessionState => {
+    let state = sessionStates.get(sessionId);
+    if (!state) {
+      state = {
+        cwd: '',
+        model: null,
+        gitByCwd: new Map(),
+        pendingTurnGit: null,
+      };
+      sessionStates.set(sessionId, state);
+    }
+    return state;
+  };
+
+  const getActiveIdentity = (): {
+    explicitSid: string | null;
+    sessionId: string;
+    sessionIdSource: SessionIdSource;
+    state: CodexSessionState;
+  } => {
+    const explicitSid = currentSessionId || null;
+    const sessionId = explicitSid ?? fileHash;
+    const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
+    return {
+      explicitSid,
+      sessionId,
+      sessionIdSource,
+      state: getSessionState(sessionId),
+    };
+  };
+
+  const updateGitForCwd = (
+    state: CodexSessionState,
+    cwd: string,
+    gitObj: unknown,
+    isTurnContext: boolean
+  ) => {
     const meta = extractGitMeta(gitObj);
     if (!meta) return;
+    let gitState = state.gitByCwd.get(cwd);
+    if (!gitState) {
+      gitState = {
+        branch: null,
+        commit: null,
+        source: null,
+        hasTurnContextGit: false,
+        hasFreshTurnGit: false,
+      };
+      state.gitByCwd.set(cwd, gitState);
+    }
     if (isTurnContext) {
-      currentGitBranch = meta.branch;
-      currentGitCommit = meta.commit;
-      currentGitSource = 'session_meta';
-      hasTurnContextGit = true;
-      hasFreshTurnGit = true;
+      gitState.branch = meta.branch;
+      gitState.commit = meta.commit;
+      gitState.source = 'session_meta';
+      gitState.hasTurnContextGit = true;
+      gitState.hasFreshTurnGit = true;
       return;
     }
-    if (hasTurnContextGit) {
+    if (gitState.hasTurnContextGit) {
       return;
     }
     if (meta.branch) {
-      if (currentGitBranch !== null && currentGitBranch !== meta.branch && !meta.commit) {
-        currentGitCommit = null;
+      if (gitState.branch !== null && gitState.branch !== meta.branch && !meta.commit) {
+        gitState.commit = null;
       }
-      currentGitBranch = meta.branch;
+      gitState.branch = meta.branch;
     }
     if (meta.commit) {
-      currentGitCommit = meta.commit;
+      gitState.commit = meta.commit;
     }
-    currentGitSource = 'session_meta';
+    gitState.source = 'session_meta';
   };
 
-  const consumeGitSource = (): GitMetadataSource => {
-    if (currentGitBranch === null && currentGitCommit === null) {
-      return null;
+  const resolveGitForWorkdir = (
+    state: CodexSessionState,
+    workdir: string
+  ): { branch: string | null; commit: string | null; source: GitMetadataSource } => {
+    const gitState = state.gitByCwd.get(workdir);
+    if (gitState && (gitState.branch !== null || gitState.commit !== null)) {
+      if (gitState.hasFreshTurnGit) {
+        gitState.hasFreshTurnGit = false;
+        state.pendingTurnGit = null;
+        return { branch: gitState.branch, commit: gitState.commit, source: 'record' };
+      }
+      return { branch: gitState.branch, commit: gitState.commit, source: gitState.source };
     }
-    if (hasFreshTurnGit) {
-      hasFreshTurnGit = false;
-      return 'record';
+    if (
+      state.pendingTurnGit &&
+      isSameOrSubpath(workdir, state.pendingTurnGit.baseCwd)
+    ) {
+      const pending = state.pendingTurnGit;
+      state.pendingTurnGit = null;
+      return {
+        branch: pending.branch,
+        commit: pending.commit,
+        source: pending.branch !== null || pending.commit !== null ? 'record' : null,
+      };
     }
-    return currentGitSource;
+    return { branch: null, commit: null, source: null };
+  };
+
+  const pushPending = (mapKey: string, entry: PendingCodexEntry): void => {
+    let bucket = pendingByKey.get(mapKey);
+    if (!bucket) {
+      bucket = [];
+      pendingByKey.set(mapKey, bucket);
+    }
+    if (entry.kind === 'shell') {
+      const isDup = bucket.some(
+        (e) =>
+          e.kind === 'shell' &&
+          e.cwd === entry.cwd &&
+          e.cmd === entry.cmd &&
+          e.startedAt === entry.startedAt
+      );
+      if (isDup) return;
+    } else if (entry.kind === 'other') {
+      const isDup = bucket.some(
+        (e) =>
+          e.kind === 'other' &&
+          e.cwd === entry.cwd &&
+          e.toolName === entry.toolName &&
+          e.startedAt === entry.startedAt
+      );
+      if (isDup) return;
+    }
+    bucket.push(entry);
   };
 
   return {
@@ -187,6 +463,7 @@ export function createCodexParser(
 
       if (type === 'session_meta' && payload) {
         detected = true;
+        recognizedRecords++;
         const nextSessionId =
           typeof payload.id === 'string' && payload.id.trim()
             ? payload.id.trim()
@@ -194,48 +471,63 @@ export function createCodexParser(
               ? payload.session_id.trim()
               : '';
         if (nextSessionId) {
-          if (currentSessionId && nextSessionId !== currentSessionId) {
-            hasTurnContextGit = false;
-            hasFreshTurnGit = false;
-          }
           currentSessionId = nextSessionId;
         }
+        const { state } = getActiveIdentity();
+        state.pendingTurnGit = null;
         if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
-          currentCwd = payload.cwd.trim();
+          state.cwd = payload.cwd.trim();
         }
         if (typeof payload.model === 'string' && payload.model.trim()) {
-          currentModel = payload.model.trim();
+          state.model = payload.model.trim();
         } else if (
           typeof payload.model_provider === 'string' &&
           payload.model_provider.trim() &&
-          !currentModel
+          !state.model
         ) {
-          currentModel = payload.model_provider.trim();
+          state.model = payload.model_provider.trim();
         }
-        updateGitFromMeta(payload.git, false);
+        updateGitForCwd(state, state.cwd, payload.git, false);
         return;
       }
 
       if (type === 'turn_context' && payload) {
         detected = true;
-        if (typeof payload.cwd === 'string' && payload.cwd.trim()) {
-          currentCwd = payload.cwd.trim();
+        recognizedRecords++;
+        const { state } = getActiveIdentity();
+        const explicitCwd =
+          typeof payload.cwd === 'string' && payload.cwd.trim()
+            ? payload.cwd.trim()
+            : null;
+        if (explicitCwd !== null) {
+          state.cwd = explicitCwd;
         }
         if (typeof payload.model === 'string' && payload.model.trim()) {
-          currentModel = payload.model.trim();
+          state.model = payload.model.trim();
         }
-        updateGitFromMeta(payload.git, true);
+        const meta = extractGitMeta(payload.git);
+        if (meta) {
+          updateGitForCwd(state, state.cwd, payload.git, true);
+          state.pendingTurnGit =
+            explicitCwd === null
+              ? { baseCwd: state.cwd, branch: meta.branch, commit: meta.commit }
+              : null;
+        } else if (explicitCwd !== null) {
+          state.pendingTurnGit = null;
+        }
         return;
       }
 
       if (type === 'world_state' && payload && isRecord(payload.state)) {
         detected = true;
+        recognizedRecords++;
+        const { state } = getActiveIdentity();
         if (
-          !currentModel &&
+          !state.model &&
           typeof payload.state.model === 'string' &&
           payload.state.model.trim()
         ) {
-          currentModel = payload.state.model.trim();
+          state.model = payload.state.model.trim();
         }
         return;
       }
@@ -248,12 +540,14 @@ export function createCodexParser(
         payload.item.type === 'CommandExecution'
       ) {
         detected = true;
+        recognizedRecords++;
+        const { explicitSid, sessionId, sessionIdSource, state } = getActiveIdentity();
         const item = payload.item;
         const cmd = extractCodexCommand({ command: item.command });
         const cwd =
           typeof item.cwd === 'string' && item.cwd.trim()
             ? item.cwd.trim()
-            : currentCwd;
+            : state.cwd;
         const completedAt = parseTimestamp(record.timestamp);
 
         if (!cmd || !Number.isFinite(completedAt)) {
@@ -277,11 +571,18 @@ export function createCodexParser(
           (typeof item.id === 'string' && item.id.trim()) ||
           (typeof item.process_id === 'string' && item.process_id.trim()) ||
           `ce@L${lineNumber}`;
+        const fullSessionId = `Codex/${sessionId}`;
 
         const duplicateResponse = events.some(
           (e) =>
             !commandExecutionEvents.has(e) &&
-            matchesCommandExecution(e, { callId, cwd, cmd, completedAt })
+            matchesCommandExecution(e, {
+              sessionId: fullSessionId,
+              callId,
+              cwd,
+              cmd,
+              completedAt,
+            })
         );
         if (duplicateResponse) {
           return;
@@ -293,13 +594,12 @@ export function createCodexParser(
             ? normalizeErrorOutput(item.aggregated_output)
             : '';
         const ref = `Строка ${lineNumber}`;
-        const explicitSid = currentSessionId || null;
-        const sid = explicitSid ?? fileHash;
-        const sessionIdSource: SessionIdSource = explicitSid ? 'explicit' : 'file_hash';
+        const isRunning = resolved.statusReason === 'background_running';
+        const git = resolveGitForWorkdir(state, cwd);
 
         const ev: RunEvent = {
           agent: 'Codex',
-          sessionId: `Codex/${sid}`,
+          sessionId: fullSessionId,
           rawSessionId: explicitSid,
           sessionIdSource,
           fileHash,
@@ -307,28 +607,29 @@ export function createCodexParser(
           cwd,
           cmd,
           startedAt,
-          completedAt: resolved.statusReason === 'background_running' ? null : completedAt,
+          completedAt: isRunning ? null : completedAt,
           t: startedAt,
           status: resolved.status,
           statusReason: resolved.statusReason,
           ok: resolved.ok,
           output,
           outputTruncated: false,
-          model: currentModel,
+          model: state.model,
           fileSlot: slot,
           fileName,
           callRef: ref,
-          resultRef: resolved.statusReason === 'background_running' ? null : ref,
+          resultRef: isRunning ? null : ref,
+          callOrder: lineNumber,
+          resultOrder: isRunning ? null : lineNumber,
         };
-        const evGitSource = consumeGitSource();
-        if (currentGitBranch !== null) {
-          ev.gitBranch = currentGitBranch;
+        if (git.branch !== null) {
+          ev.gitBranch = git.branch;
         }
-        if (currentGitCommit !== null) {
-          ev.gitCommit = currentGitCommit;
+        if (git.commit !== null) {
+          ev.gitCommit = git.commit;
         }
-        if (evGitSource !== null) {
-          ev.gitSource = evGitSource;
+        if (git.source !== null) {
+          ev.gitSource = git.source;
         }
 
         events.push(ev);
@@ -341,7 +642,9 @@ export function createCodexParser(
       }
 
       detected = true;
+      recognizedRecords++;
       const ref = `Строка ${lineNumber}`;
+      const { explicitSid, sessionId, sessionIdSource, state } = getActiveIdentity();
 
       if (
         payload.type === 'function_call' &&
@@ -363,21 +666,99 @@ export function createCodexParser(
             ? args.workdir.trim()
             : typeof args.cwd === 'string' && args.cwd.trim()
               ? args.cwd.trim()
-              : currentCwd;
+              : state.cwd;
+        const git = resolveGitForWorkdir(state, workdir);
 
-        const explicitSid = currentSessionId || null;
-        pending.set(callId, {
-          sessionId: explicitSid ?? fileHash,
+        pushPending(`${sessionId}\0${callId}`, {
+          kind: 'shell',
+          callId,
+          sessionId,
           rawSessionId: explicitSid,
-          sessionIdSource: explicitSid ? 'explicit' : 'file_hash',
+          sessionIdSource,
           cwd: workdir,
           cmd,
           startedAt,
           callRef: ref,
-          model: currentModel,
-          gitBranch: currentGitBranch,
-          gitCommit: currentGitCommit,
-          gitSource: consumeGitSource(),
+          callOrder: lineNumber,
+          model: state.model,
+          gitBranch: git.branch,
+          gitCommit: git.commit,
+          gitSource: git.source,
+          ambiguousCollision: false,
+        });
+        return;
+      }
+
+      if (
+        payload.type === 'function_call' &&
+        typeof payload.name === 'string' &&
+        OBSERVED_EXTERNAL_RUN_TOOLS.has(payload.name)
+      ) {
+        const args = parseJsonObject(payload.arguments) ?? {};
+        const commandJson = extractExternalCommandJson(args);
+        const startedAt = parseTimestamp(record.timestamp);
+        const callId = typeof payload.call_id === 'string' ? payload.call_id.trim() : '';
+
+        if (!callId || !commandJson || !Number.isFinite(startedAt)) {
+          return;
+        }
+
+        const parentCwd = state.cwd;
+        const inputCwd =
+          typeof args.cwd === 'string' && args.cwd.trim()
+            ? args.cwd.trim()
+            : typeof args.workdir === 'string' && args.workdir.trim()
+              ? args.workdir.trim()
+              : '';
+        const hasExplicitCwdOverride = inputCwd.length > 0;
+        const knownParentGit = state.gitByCwd.get(parentCwd);
+        const hasKnownParentBranch = Boolean(knownParentGit?.branch);
+        const dedupeKey = computeExternalDedupeKey({
+          agent: 'Codex',
+          sessionId,
+          cwd: parentCwd,
+          callId,
+          startedAt,
+          toolName: payload.name,
+          commandJson,
+          inputCwd,
+        });
+
+        if (seenExternalKeys.has(dedupeKey)) {
+          return;
+        }
+        seenExternalKeys.add(dedupeKey);
+
+        pushPending(`${sessionId}\0${callId}`, {
+          kind: 'external',
+          callId,
+          toolName: payload.name,
+          sessionId,
+          cwd: parentCwd,
+          hasExplicitCwdOverride,
+          hasKnownParentBranch,
+          startedAt,
+          callRef: ref,
+          dedupeKey,
+          ambiguousCollision: false,
+        });
+        return;
+      }
+
+      if (payload.type === 'function_call' && typeof payload.name === 'string') {
+        const callId = typeof payload.call_id === 'string' ? payload.call_id.trim() : '';
+        if (!callId) {
+          return;
+        }
+        const startedTs = parseTimestamp(record.timestamp);
+        pushPending(`${sessionId}\0${callId}`, {
+          kind: 'other',
+          sessionId,
+          cwd: state.cwd,
+          callId,
+          toolName: payload.name,
+          startedAt: Number.isFinite(startedTs) ? startedTs : 0,
+          ambiguousCollision: false,
         });
         return;
       }
@@ -396,21 +777,25 @@ export function createCodexParser(
         const workdir =
           typeof action.working_directory === 'string' && action.working_directory.trim()
             ? action.working_directory.trim()
-            : currentCwd;
+            : state.cwd;
+        const git = resolveGitForWorkdir(state, workdir);
 
-        const explicitSid = currentSessionId || null;
-        pending.set(callId, {
-          sessionId: explicitSid ?? fileHash,
+        pushPending(`${sessionId}\0${callId}`, {
+          kind: 'shell',
+          callId,
+          sessionId,
           rawSessionId: explicitSid,
-          sessionIdSource: explicitSid ? 'explicit' : 'file_hash',
+          sessionIdSource,
           cwd: workdir,
           cmd,
           startedAt,
           callRef: ref,
-          model: currentModel,
-          gitBranch: currentGitBranch,
-          gitCommit: currentGitCommit,
-          gitSource: consumeGitSource(),
+          callOrder: lineNumber,
+          model: state.model,
+          gitBranch: git.branch,
+          gitCommit: git.commit,
+          gitSource: git.source,
+          ambiguousCollision: false,
         });
         return;
       }
@@ -421,61 +806,125 @@ export function createCodexParser(
         typeof payload.call_id === 'string'
       ) {
         const callId = payload.call_id.trim();
-        const call = pending.get(callId);
-        if (!call) {
+        if (!callId) {
           return;
         }
-        pending.delete(callId);
+        const mapKey = `${sessionId}\0${callId}`;
+        const bucket = pendingByKey.get(mapKey);
+        if (!bucket || bucket.length === 0) {
+          return;
+        }
+        if (bucket.length > 1) {
+          for (const entry of bucket) {
+            entry.ambiguousCollision = true;
+          }
+          return;
+        }
+        const entry = bucket[0]!;
+        if (entry.ambiguousCollision) {
+          return;
+        }
+        pendingByKey.delete(mapKey);
+
+        if (entry.kind === 'other') {
+          return;
+        }
+
+        if (entry.kind === 'external') {
+          const parsed = parseCodexOutput(payload.output);
+          const rawText = normalizeErrorOutput(
+            extractRawOutputText(payload.output) || parsed.output
+          );
+          const explicitIsError =
+            isRecord(payload.output) && payload.output.is_error === true;
+          let outcome: ExternalRunOutcome;
+          if (explicitIsError || parsed.status === 'error') {
+            outcome = 'dispatch_error';
+          } else if (/\bqueued\b/i.test(rawText)) {
+            outcome = 'queued';
+          } else if (
+            (isRecord(payload.output) && payload.output.is_error === false) ||
+            parsed.status === 'ok'
+          ) {
+            outcome = 'accepted_no_result';
+          } else {
+            outcome = 'no_result';
+          }
+          const completedTs = parseTimestamp(record.timestamp);
+          const completedAt = Number.isFinite(completedTs) ? completedTs : null;
+          externalCandidates.push(
+            buildExternalCandidate({
+              agent: 'Codex',
+              toolName: entry.toolName,
+              sessionId: entry.sessionId,
+              cwd: entry.cwd,
+              hasExplicitCwdOverride: entry.hasExplicitCwdOverride,
+              hasKnownParentBranch: entry.hasKnownParentBranch,
+              startedAt: entry.startedAt,
+              callRef: entry.callRef,
+              dedupeKey: entry.dedupeKey,
+              slot,
+              outcome,
+              completedAt,
+              resultRef: ref,
+            })
+          );
+          return;
+        }
 
         const parsed = parseCodexOutput(payload.output);
         const completedTs = parseTimestamp(record.timestamp);
-        const completedAt =
-          parsed.statusReason === 'background_running'
-            ? null
-            : Number.isFinite(completedTs)
-              ? completedTs
-              : null;
+        const isRunning = parsed.statusReason === 'background_running';
+        const completedAt = isRunning
+          ? null
+          : Number.isFinite(completedTs)
+            ? completedTs
+            : null;
+        const fullSessionId = `Codex/${entry.sessionId}`;
 
         const ev: RunEvent = {
           agent: 'Codex',
-          sessionId: `Codex/${call.sessionId}`,
-          rawSessionId: call.rawSessionId,
-          sessionIdSource: call.sessionIdSource,
+          sessionId: fullSessionId,
+          rawSessionId: entry.rawSessionId,
+          sessionIdSource: entry.sessionIdSource,
           fileHash,
           callId,
-          cwd: call.cwd,
-          cmd: call.cmd,
-          startedAt: call.startedAt,
+          cwd: entry.cwd,
+          cmd: entry.cmd,
+          startedAt: entry.startedAt,
           completedAt,
-          t: call.startedAt,
+          t: entry.startedAt,
           status: parsed.status,
           statusReason: parsed.statusReason,
           ok: parsed.ok,
           output: parsed.output,
           outputTruncated: false,
-          model: call.model,
+          model: entry.model,
           fileSlot: slot,
           fileName,
-          callRef: call.callRef,
+          callRef: entry.callRef,
           resultRef: ref,
+          callOrder: entry.callOrder,
+          resultOrder: isRunning ? null : lineNumber,
         };
-        if (call.gitBranch !== null) {
-          ev.gitBranch = call.gitBranch;
+        if (entry.gitBranch !== null) {
+          ev.gitBranch = entry.gitBranch;
         }
-        if (call.gitCommit !== null) {
-          ev.gitCommit = call.gitCommit;
+        if (entry.gitCommit !== null) {
+          ev.gitCommit = entry.gitCommit;
         }
-        if (call.gitSource !== null) {
-          ev.gitSource = call.gitSource;
+        if (entry.gitSource !== null) {
+          ev.gitSource = entry.gitSource;
         }
 
         const existingCeIdx = events.findIndex(
           (e) =>
             commandExecutionEvents.has(e) &&
             matchesCommandExecution(e, {
+              sessionId: fullSessionId,
               callId,
-              cwd: call.cwd,
-              cmd: call.cmd,
+              cwd: entry.cwd,
+              cmd: entry.cmd,
               completedAt,
             })
         );
@@ -490,14 +939,79 @@ export function createCodexParser(
     },
 
     finish(): AdapterStreamResult {
-      const totalSkipped = skippedCalls + pending.size;
-      pending.clear();
+      let totalSkipped = skippedCalls;
+      for (const bucket of pendingByKey.values()) {
+        for (const entry of bucket) {
+          if (entry.kind === 'external') {
+            externalCandidates.push(
+              buildExternalCandidate({
+                agent: 'Codex',
+                toolName: entry.toolName,
+                sessionId: entry.sessionId,
+                cwd: entry.cwd,
+                hasExplicitCwdOverride: entry.hasExplicitCwdOverride,
+                hasKnownParentBranch: entry.hasKnownParentBranch,
+                startedAt: entry.startedAt,
+                callRef: entry.callRef,
+                dedupeKey: entry.dedupeKey,
+                slot,
+                outcome: 'unpaired_request',
+                completedAt: null,
+                resultRef: null,
+              })
+            );
+          } else if (entry.kind === 'shell') {
+            if (entry.ambiguousCollision) {
+              const ev: RunEvent = {
+                agent: 'Codex',
+                sessionId: `Codex/${entry.sessionId}`,
+                rawSessionId: entry.rawSessionId,
+                sessionIdSource: entry.sessionIdSource,
+                fileHash,
+                callId: entry.callId,
+                cwd: entry.cwd,
+                cmd: entry.cmd,
+                startedAt: entry.startedAt,
+                completedAt: null,
+                t: entry.startedAt,
+                status: 'unknown',
+                statusReason: 'ambiguous',
+                ok: null,
+                output: '',
+                outputTruncated: false,
+                model: entry.model,
+                fileSlot: slot,
+                fileName,
+                callRef: entry.callRef,
+                resultRef: null,
+                callOrder: entry.callOrder,
+                resultOrder: null,
+              };
+              if (entry.gitBranch !== null) {
+                ev.gitBranch = entry.gitBranch;
+              }
+              if (entry.gitCommit !== null) {
+                ev.gitCommit = entry.gitCommit;
+              }
+              if (entry.gitSource !== null) {
+                ev.gitSource = entry.gitSource;
+              }
+              events.push(ev);
+            } else {
+              totalSkipped++;
+            }
+          }
+        }
+      }
+      pendingByKey.clear();
       return {
         detected,
         experimental: false,
         events,
         skippedCalls: totalSkipped,
         truncatedOutputs: 0,
+        externalCandidates,
+        recognizedRecords,
       };
     },
   };

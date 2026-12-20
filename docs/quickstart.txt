@@ -1,4 +1,4 @@
-LoopNotch 0.4.2
+LoopNotch 0.5.0
 
 Open LoopNotch.html in a desktop browser (works offline via file://).
 In the built-in Atlas demo, select the auth test and compare the first and last runs:
@@ -32,4 +32,4 @@ JSON-отчёт, сохранённый под свободным именем �
 
 LoopNotch · Mozilla Public License 2.0 (LICENSE)
 Repository / Репозиторий
-https://github.com/LoopNotch/loopnotch/tree/v0.4.2
+https://github.com/LoopNotch/loopnotch/tree/v0.5.0

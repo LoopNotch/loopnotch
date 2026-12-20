@@ -6,6 +6,7 @@ import { APP_VERSION } from '../version';
 export const STATUS_REASONS_EN: Record<StatusReason, string> = {
   exit_zero: 'exit code 0',
   exit_nonzero: 'non-zero exit code',
+  tool_ok: 'completed without tool error',
   tool_error: 'tool error',
   missing_status: 'status missing',
   background_running: 'background process',
@@ -76,6 +77,7 @@ export const en: Dictionary = {
   classifications: {
     repeated_error: 'Repeated error',
     regressed_after_success: 'Error after success',
+    ambiguous_order: 'Order unconfirmed',
     cross_branch_unconfirmed: 'Passed on another branch (unconfirmed)',
     different_errors: 'Command repeated with different errors',
     single_error_repeat: 'Repeated with one error',
@@ -95,6 +97,7 @@ export const en: Dictionary = {
   handoffBadges: {
     repeated_error: 'Repeated error',
     regressed_after_success: 'Error after success',
+    ambiguous_order: 'Order unconfirmed',
     cross_branch_unconfirmed: 'Passed on different branch',
     different_errors: 'Different errors',
     recovered_after_error: 'Passed on re-run',
@@ -133,7 +136,7 @@ export const en: Dictionary = {
       'This check previously failed on another branch and has no subsequent passing run on that branch.',
     passBranchUnknown: 'Passing branch unknown',
     passBranchUnknownDesc:
-      'The latest run passed, but its branch is unknown — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
+      'A subsequent passing run has no recorded branch — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
     errorBranchUnknown: 'Failing branch unknown',
     errorBranchUnknownDesc:
       'The latest run passed, but the branch of the earlier failing run is unknown — neither branch match nor difference can be confirmed, so the original check stays open.',
@@ -154,7 +157,8 @@ export const en: Dictionary = {
     descriptions: {
       needs_attention: 'The latest run failed or did not finish with a confirmed pass.',
       different_branch: 'This check last passed on a different Git branch than the latest known project state.',
-      different_commit: 'Branch matches, but the latest known commit differs from the commit of this check.',
+      different_commit:
+        'Branch matches, and a different commit SHA was recorded later in the logs than the commit of this check (commit ancestry is not checked).',
       same_branch_commit_unknown: 'This check ran on the same branch, but no commit hash was recorded.',
       matches_known_version:
         'Branch and commit match the latest known state (uncommitted working-tree changes cannot be ruled out).',
@@ -187,6 +191,9 @@ export const en: Dictionary = {
     ariaLabel: 'Command list',
     filtersTitle: 'Filters',
     filtersAriaLabel: 'Filter commands',
+    repeatScopeNote: 'Top 4 filters cover repeated commands (2+ runs). Single-run commands are in All commands.',
+    singleRunOpenNotePrefix: 'Single-run open check(s) in All commands:',
+    singleRunOpenNoteSuffix: 'Show',
     commandsTitle: 'Commands',
     keyboardHintTitle: 'Navigate commands with arrow keys or J and K',
     listboxAriaLabel: 'Cases',
@@ -227,10 +234,10 @@ export const en: Dictionary = {
     verifiedCheckTitle: 'Last successful check',
     verifiedCheckBranchUnknown: 'Branch unknown — relevance unconfirmed',
     verifiedCheckDifferentBranch: 'Different branch — relevance unconfirmed',
-    verifiedCheckDifferentCommit: 'Older commit — relevance unconfirmed',
+    verifiedCheckDifferentCommit: 'Different commit — relevance unconfirmed',
     verifiedCheckRelevanceUnconfirmed: 'Relevance unconfirmed',
     verifiedCheckUnconfirmedNote:
-      'The command exited 0, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
+      'The command passed, but its Git branch or relevance to the failing check cannot be confirmed from these logs.',
     commandPrefix: 'Command',
     startedPrefix: 'Started',
     completedPrefix: 'Completed',
@@ -244,12 +251,14 @@ export const en: Dictionary = {
     unknownBranchUnconfirmedVerdict: 'Branch unknown — unconfirmed',
     branchUnknown: 'branch unknown',
     unknownPassBranchBanner:
-      'The latest run passed, but its Git branch is unknown (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
+      'A subsequent passing run has no recorded Git branch (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
     unknownErrorBranchBanner:
       'The latest run passed, but the Git branch of the earlier failing run is unknown. The original check remains open: neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
     multiClusterBanner:
       'Multiple distinct error clusters detected — runs within each group share identical output, but the groups differ from each other.',
     parallelBanner: 'Some runs of this command overlapped in time (parallel execution).',
+    ambiguousOrderBanner:
+      'Equal timestamps prevent confirming whether the passing run or the failing run finished later (different files, sessions, or missing order metadata). Neither recovery nor regression is proven — re-run the command to confirm the current state.',
     demoNextStepAuth:
       'Re-run `pytest tests/test_auth.py -q` on `feat/auth-refresh`: the passing Antigravity run happened on `main` and does not confirm a fix here.',
     demoNextStepImport:
@@ -437,6 +446,58 @@ export const en: Dictionary = {
     badLinesLabel: 'Bad lines:',
     skippedCallsLabel: 'Skipped calls:',
     truncatedOutputsLabel: 'Truncated outputs:',
+    externalUnconfirmedLabel: 'External without result:',
+    externalUnconfirmedPill: 'External without result',
+    externalDispatchErrorLabel: 'External dispatch errors:',
+    externalDispatchErrorPill: 'Dispatch errors',
+    rawInFilesPrefix: 'raw in files:',
+  },
+  reviewAction: {
+    eyebrow: 'First check to do',
+    ariaLabel: 'Recommended first check',
+    openCountLabel: 'open',
+    externalCountLabel: 'external without result',
+    externalDispatchErrorCountLabel: 'dispatch error(s)',
+    jumpToEvidence: 'Jump to evidence',
+    inspectDiagnostics: 'Inspect diagnostics',
+    ccusageTieBreakNote: 'Session spend (whole session, not one command) broke an equal-priority tie.',
+    externalSecondaryPrefix: 'Also detected:',
+    externalSecondarySuffix: 'external run request(s) without confirmed results (queued ≠ PASS).',
+    externalDispatchSecondaryPrefix: 'External dispatch error(s):',
+    externalDispatchSecondarySuffix: '(not dispatched to runner).',
+    caveatHeading: 'No open failures found in checked logs — verify version applicability',
+    cleanHeading: 'No open failures found in checked logs',
+    cleanBody: 'Absence of warnings does not guarantee the entire project passes; uncommitted local changes remain outside logs.',
+    externalOnlyHeading: 'No completed shell commands — external requests lack results',
+    externalOnlyBody: 'Supported log format was recognized, but only external runner launch requests were recorded. Queued receipts do not prove PASS/FAIL or working directory.',
+    externalDispatchOnlyHeading: 'No completed shell commands — external dispatch failed',
+    externalDispatchOnlyBody:
+      'Supported log format was recognized, but only rejected external runner dispatch requests were recorded (is_error:true). No runner execution occurred.',
+    externalMixedHeading: 'No completed shell commands — dispatch error(s) and unconfirmed external request(s)',
+    externalMixedBody:
+      'Supported log format was recognized, with both rejected dispatch requests (is_error:true) and queued/unconfirmed external requests. Rejected calls were not dispatched; queued receipts do not prove PASS/FAIL or working directory.',
+    noCommandsHeading: 'Format recognized — 0 supported shell commands found',
+    noCommandsBody: 'No supported shell commands and no recognized external run requests were recorded in the selected files.',
+    unreadableHeading: 'Could not read selected files',
+    unreadableBody: 'Check the import diagnostics below for format or size details.',
+  },
+  caseEvidence: {
+    sectionTitle: 'Review evidence',
+    visibleLabel: 'What is visible',
+    unknownLabel: 'What is unknown',
+    checkLabel: 'What to check',
+    evidenceLabel: 'Evidence',
+    jumpToRunPrefix: 'Run',
+    backToCasePrefix: 'Back to',
+    rulesToggleLabel: 'Rule basis',
+    conditionLabel: 'Condition',
+    missingDataLabel: 'Missing data',
+    noFindingsNote: 'No rule warnings triggered for this command in the checked logs.',
+    externalNoticeTitle: 'External run requests detected (no confirmed result)',
+    externalDispatchErrorTitle: 'External dispatch errors',
+    externalQueuedNoticeTitle: 'Queued / unconfirmed external requests',
+    externalDispatchCountPrefix: 'dispatch error(s)',
+    externalQueuedCountPrefix: 'queued/unconfirmed',
   },
   dropOverlay: {
     ariaLabel: 'File upload',
@@ -641,14 +702,15 @@ export const en: Dictionary = {
     mockupBadge: 'Mockup on fictional data',
     mockupTitle: 'Illustrative preview (fictional project)',
     mockupLines: [
-      'fictional-shop · since last review (10:15): +2 new sessions (Codex, Claude Code)',
-      'Open check: pytest tests/test_checkout.py — still failing on feat/example · +18,400 tok',
-      'Resolved on same branch: npm run typecheck — passed at commit a1b2c3d',
+      'fictional-shop · since last review (10:15):',
+      '  + New: 2 sessions (Codex, Claude Code)',
+      '  ✓ Confirmed: npm run typecheck — passed on same branch (a1b2c3d)',
+      '  ! Still open: pytest tests/test_checkout.py — pass ran on main, not feat/example',
     ],
     priceAnchor:
-      'Preliminary early personal license reference: 1 490 ₽ in RF or $19 for available international markets, one-time.',
+      'Price hypothesis (unconfirmed): 1 490 ₽ or $19 one-time personal license.',
     honestNotice:
-      'This helper is planned only and is not built yet. No charges now, pricing is preliminary, and international payment acceptance is not yet confirmed. All Free features remain completely unrestricted.',
+      'Proposal only — not built yet. Revenue, international payment acceptance, and launch date are unconfirmed. No payment is taken now. All Free features remain completely unrestricted.',
     workflowLabel: 'Which capability would matter to you? (optional)',
     workflowOptions: {
       detectNew:
@@ -659,12 +721,12 @@ export const en: Dictionary = {
         'Prepare a short delta summary for the next agent',
     },
     willingnessLabel:
-      'Readiness to consider the stated reference price (optional — not a commitment to buy)',
+      'Would this proposal be worth the stated price hypothesis? (optional)',
     willingnessOptions: {
       unspecified: 'Not specified',
-      consider: 'Willing to consider the stated reference price',
-      lower: 'Interested, but only at a lower price',
-      freeOnly: 'Prefer Free manual workflow only',
+      consider: 'Notify me when available to buy',
+      lower: 'Useful, but higher than I would pay',
+      freeOnly: 'Free is enough for me',
     },
     emailLabel: 'Send voluntarily from your own email client to:',
     copyEmail: 'Copy email',

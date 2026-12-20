@@ -6,13 +6,22 @@ import {
   parseTimestamp,
 } from '../core/normalize';
 import type {
+  ExternalRunCandidate,
+  ExternalRunOutcome,
   GitMetadataSource,
   RunEvent,
   RunStatus,
   SessionIdSource,
   StatusReason,
 } from '../core/types';
-import type { AdapterStreamResult, JsonlAdapterParser } from './codex';
+import {
+  OBSERVED_EXTERNAL_RUN_TOOLS,
+  buildExternalCandidate,
+  computeExternalDedupeKey,
+  extractExternalCommandJson,
+  type AdapterStreamResult,
+  type JsonlAdapterParser,
+} from './codex';
 
 const CLAUDE_METADATA_ONLY_TYPES = new Set([
   'session-owner',
@@ -23,7 +32,15 @@ const CLAUDE_METADATA_ONLY_TYPES = new Set([
   'queue-operation',
 ]);
 
-interface PendingClaudeCall {
+interface ClaudeSessionState {
+  cwd: string;
+  model: string | null;
+  branchByCwd: Map<string, string | null>;
+}
+
+interface PendingBashEntry {
+  kind: 'bash';
+  callId: string;
   sessionId: string;
   rawSessionId: string | null;
   sessionIdSource: SessionIdSource;
@@ -31,10 +48,38 @@ interface PendingClaudeCall {
   cmd: string;
   startedAt: number;
   callRef: string;
+  callOrder: number;
   model: string | null;
   gitBranch: string | null;
   gitBranchExplicit: boolean;
+  ambiguousCollision: boolean;
 }
+
+interface PendingExternalEntry {
+  kind: 'external';
+  callId: string;
+  toolName: string;
+  sessionId: string;
+  cwd: string;
+  hasExplicitCwdOverride: boolean;
+  hasKnownParentBranch: boolean;
+  startedAt: number;
+  callRef: string;
+  dedupeKey: string;
+  ambiguousCollision: boolean;
+}
+
+interface PendingOtherEntry {
+  kind: 'other';
+  sessionId: string;
+  cwd: string;
+  callId: string;
+  toolName: string;
+  startedAt: number;
+  ambiguousCollision: boolean;
+}
+
+type PendingEntry = PendingBashEntry | PendingExternalEntry | PendingOtherEntry;
 
 function extractToolResultText(content: unknown): string {
   if (typeof content === 'string') {
@@ -55,59 +100,119 @@ export function createClaudeParser(
   fileHash: string
 ): JsonlAdapterParser {
   const events: RunEvent[] = [];
-  const pending = new Map<string, PendingClaudeCall>();
+  const pendingByKey = new Map<string, PendingEntry[]>();
+  const seenExternalKeys = new Set<string>();
+  const externalCandidates: ExternalRunCandidate[] = [];
+  const sessionStates = new Map<string, ClaudeSessionState>();
 
   let detected = false;
   let currentSessionId = '';
-  let currentCwd = '';
-  let currentModel: string | null = null;
-  let currentGitBranch: string | null = null;
   let skippedCalls = 0;
   let truncatedOutputs = 0;
+  let recognizedRecords = 0;
+
+  const getSessionState = (sessionId: string): ClaudeSessionState => {
+    let state = sessionStates.get(sessionId);
+    if (!state) {
+      state = {
+        cwd: '',
+        model: null,
+        branchByCwd: new Map(),
+      };
+      sessionStates.set(sessionId, state);
+    }
+    return state;
+  };
+
+  const pushPending = (mapKey: string, entry: PendingEntry): void => {
+    let bucket = pendingByKey.get(mapKey);
+    if (!bucket) {
+      bucket = [];
+      pendingByKey.set(mapKey, bucket);
+    }
+    if (entry.kind === 'bash') {
+      const isDup = bucket.some(
+        (e) =>
+          e.kind === 'bash' &&
+          e.cwd === entry.cwd &&
+          e.cmd === entry.cmd &&
+          e.startedAt === entry.startedAt
+      );
+      if (isDup) return;
+    } else if (entry.kind === 'other') {
+      const isDup = bucket.some(
+        (e) =>
+          e.kind === 'other' &&
+          e.cwd === entry.cwd &&
+          e.toolName === entry.toolName &&
+          e.startedAt === entry.startedAt
+      );
+      if (isDup) return;
+    }
+    bucket.push(entry);
+  };
 
   return {
     feed(record: Record<string, unknown>, lineNumber: number): void {
-      if (typeof record.sessionId === 'string' && record.sessionId.trim()) {
-        currentSessionId = record.sessionId.trim();
-      }
-      if (typeof record.cwd === 'string' && record.cwd.trim()) {
-        currentCwd = record.cwd.trim();
-      }
-      if (typeof record.gitBranch === 'string' && record.gitBranch.trim()) {
-        currentGitBranch = record.gitBranch.trim();
-      }
-
-      if (
+      const isMetadataRecord =
         (typeof record.type === 'string' && CLAUDE_METADATA_ONLY_TYPES.has(record.type)) ||
         (record.type === 'system' &&
           typeof record.sessionId === 'string' &&
-          record.sessionId.trim() !== '')
-      ) {
-        detected = true;
+          record.sessionId.trim() !== '');
+      const isMessageRecord =
+        (record.type === 'user' || record.type === 'assistant') &&
+        isRecord(record.message);
+
+      if (!isMetadataRecord && !isMessageRecord) {
         return;
       }
 
-      if (
-        (record.type !== 'user' && record.type !== 'assistant') ||
-        !isRecord(record.message)
-      ) {
-        return;
+      const recordSessionId =
+        typeof record.sessionId === 'string' && record.sessionId.trim()
+          ? record.sessionId.trim()
+          : null;
+      if (recordSessionId !== null) {
+        currentSessionId = recordSessionId;
+      }
+      const explicitSessionId = recordSessionId ?? (currentSessionId || null);
+      const activeSessionId = explicitSessionId ?? fileHash;
+      const sessionIdSource: SessionIdSource = explicitSessionId ? 'explicit' : 'file_hash';
+      const state = getSessionState(activeSessionId);
+
+      const explicitCwd =
+        typeof record.cwd === 'string' && record.cwd.trim() ? record.cwd.trim() : null;
+      if (explicitCwd !== null) {
+        state.cwd = explicitCwd;
+      }
+      const effectiveCwd = explicitCwd ?? state.cwd;
+
+      const explicitBranch =
+        typeof record.gitBranch === 'string' && record.gitBranch.trim()
+          ? record.gitBranch.trim()
+          : null;
+      if (explicitBranch !== null) {
+        state.branchByCwd.set(effectiveCwd, explicitBranch);
       }
 
       detected = true;
+      recognizedRecords++;
+
+      if (isMetadataRecord) {
+        return;
+      }
+
+      const message = record.message as Record<string, unknown>;
       const ref = `Строка ${lineNumber}`;
 
       if (
         record.type === 'assistant' &&
-        typeof record.message.model === 'string' &&
-        record.message.model.trim()
+        typeof message.model === 'string' &&
+        message.model.trim()
       ) {
-        currentModel = record.message.model.trim();
+        state.model = message.model.trim();
       }
 
-      const contentItems = Array.isArray(record.message.content)
-        ? record.message.content
-        : [];
+      const contentItems = Array.isArray(message.content) ? message.content : [];
 
       for (const item of contentItems) {
         if (!isRecord(item)) {
@@ -127,53 +232,185 @@ export function createClaudeParser(
             continue;
           }
 
-          const explicitSessionId =
-            typeof record.sessionId === 'string' && record.sessionId.trim()
-              ? record.sessionId.trim()
-              : currentSessionId || null;
-          const sessionId = explicitSessionId ?? fileHash;
-          const sessionIdSource: SessionIdSource = explicitSessionId
-            ? 'explicit'
-            : 'file_hash';
-          const cwd =
-            typeof record.cwd === 'string' && record.cwd.trim()
-              ? record.cwd.trim()
-              : currentCwd;
           const model =
             record.type === 'assistant' &&
-            typeof record.message.model === 'string' &&
-            record.message.model.trim()
-              ? record.message.model.trim()
-              : currentModel;
-          const explicitCallBranch =
-            typeof record.gitBranch === 'string' && record.gitBranch.trim()
-              ? record.gitBranch.trim()
-              : null;
-          const gitBranch = explicitCallBranch ?? currentGitBranch;
-          const gitBranchExplicit = explicitCallBranch !== null;
+            typeof message.model === 'string' &&
+            message.model.trim()
+              ? message.model.trim()
+              : state.model;
+          const gitBranch =
+            explicitBranch ?? (state.branchByCwd.get(effectiveCwd) ?? null);
+          const gitBranchExplicit = explicitBranch !== null;
 
-          pending.set(callId, {
-            sessionId,
+          pushPending(`${activeSessionId}\0${callId}`, {
+            kind: 'bash',
+            callId,
+            sessionId: activeSessionId,
             rawSessionId: explicitSessionId,
             sessionIdSource,
-            cwd,
+            cwd: effectiveCwd,
             cmd,
             startedAt,
             callRef: ref,
+            callOrder: lineNumber,
             model,
             gitBranch,
             gitBranchExplicit,
+            ambiguousCollision: false,
+          });
+          continue;
+        }
+
+        if (
+          item.type === 'tool_use' &&
+          typeof item.name === 'string' &&
+          OBSERVED_EXTERNAL_RUN_TOOLS.has(item.name)
+        ) {
+          const callId = typeof item.id === 'string' ? item.id.trim() : '';
+          const commandJson = isRecord(item.input)
+            ? extractExternalCommandJson(item.input)
+            : null;
+          const startedAt = parseTimestamp(record.timestamp);
+
+          if (!callId || !commandJson || !Number.isFinite(startedAt)) {
+            continue;
+          }
+
+          const inputCwd =
+            isRecord(item.input) && typeof item.input.cwd === 'string'
+              ? item.input.cwd.trim()
+              : '';
+          const hasExplicitCwdOverride = inputCwd.length > 0;
+          const knownBranch =
+            explicitBranch ?? (state.branchByCwd.get(effectiveCwd) ?? null);
+          const hasKnownParentBranch = knownBranch !== null;
+          const dedupeKey = computeExternalDedupeKey({
+            agent: 'Claude Code',
+            sessionId: activeSessionId,
+            cwd: effectiveCwd,
+            callId,
+            startedAt,
+            toolName: item.name,
+            commandJson,
+            inputCwd,
+          });
+
+          if (seenExternalKeys.has(dedupeKey)) {
+            continue;
+          }
+          seenExternalKeys.add(dedupeKey);
+
+          pushPending(`${activeSessionId}\0${callId}`, {
+            kind: 'external',
+            callId,
+            toolName: item.name,
+            sessionId: activeSessionId,
+            cwd: effectiveCwd,
+            hasExplicitCwdOverride,
+            hasKnownParentBranch,
+            startedAt,
+            callRef: ref,
+            dedupeKey,
+            ambiguousCollision: false,
+          });
+          continue;
+        }
+
+        if (item.type === 'tool_use') {
+          const callId = typeof item.id === 'string' ? item.id.trim() : '';
+          if (!callId) {
+            continue;
+          }
+          const toolName = typeof item.name === 'string' ? item.name : '';
+          const startedTs = parseTimestamp(record.timestamp);
+          pushPending(`${activeSessionId}\0${callId}`, {
+            kind: 'other',
+            sessionId: activeSessionId,
+            cwd: effectiveCwd,
+            callId,
+            toolName,
+            startedAt: Number.isFinite(startedTs) ? startedTs : 0,
+            ambiguousCollision: false,
           });
           continue;
         }
 
         if (item.type === 'tool_result' && typeof item.tool_use_id === 'string') {
           const toolUseId = item.tool_use_id.trim();
-          const call = pending.get(toolUseId);
-          if (!call) {
+          if (!toolUseId) {
             continue;
           }
-          pending.delete(toolUseId);
+          const mapKey = `${activeSessionId}\0${toolUseId}`;
+          const bucket = pendingByKey.get(mapKey);
+          if (!bucket || bucket.length === 0) {
+            continue;
+          }
+
+          const explicitResultCwd = explicitCwd ?? '';
+          const compatible = bucket.filter(
+            (entry) =>
+              !explicitResultCwd || !entry.cwd || entry.cwd === explicitResultCwd
+          );
+          if (compatible.length === 0) {
+            continue;
+          }
+          if (compatible.length > 1) {
+            for (const entry of compatible) {
+              entry.ambiguousCollision = true;
+            }
+            continue;
+          }
+
+          const entry = compatible[0]!;
+          if (entry.ambiguousCollision) {
+            continue;
+          }
+
+          const idx = bucket.indexOf(entry);
+          if (idx !== -1) {
+            bucket.splice(idx, 1);
+          }
+          if (bucket.length === 0) {
+            pendingByKey.delete(mapKey);
+          }
+
+          if (entry.kind === 'other') {
+            continue;
+          }
+
+          if (entry.kind === 'external') {
+            const resultText = normalizeErrorOutput(extractToolResultText(item.content));
+            let outcome: ExternalRunOutcome;
+            if (item.is_error === true) {
+              outcome = 'dispatch_error';
+            } else if (/\bqueued\b/i.test(resultText)) {
+              outcome = 'queued';
+            } else if (item.is_error === false) {
+              outcome = 'accepted_no_result';
+            } else {
+              outcome = 'no_result';
+            }
+            const completedTs = parseTimestamp(record.timestamp);
+            const completedAt = Number.isFinite(completedTs) ? completedTs : null;
+            externalCandidates.push(
+              buildExternalCandidate({
+                agent: 'Claude Code',
+                toolName: entry.toolName,
+                sessionId: entry.sessionId,
+                cwd: entry.cwd,
+                hasExplicitCwdOverride: entry.hasExplicitCwdOverride,
+                hasKnownParentBranch: entry.hasKnownParentBranch,
+                startedAt: entry.startedAt,
+                callRef: entry.callRef,
+                dedupeKey: entry.dedupeKey,
+                slot,
+                outcome,
+                completedAt,
+                resultRef: ref,
+              })
+            );
+            continue;
+          }
 
           const output = normalizeErrorOutput(extractToolResultText(item.content));
           const toolUseResult = isRecord(record.toolUseResult)
@@ -204,7 +441,7 @@ export function createClaudeParser(
             ok = false;
           } else if (item.is_error === false) {
             status = 'ok';
-            statusReason = 'exit_zero';
+            statusReason = 'tool_ok';
             ok = true;
           } else {
             status = 'unknown';
@@ -213,23 +450,20 @@ export function createClaudeParser(
           }
 
           const completedTs = parseTimestamp(record.timestamp);
-          const explicitResultBranch =
-            typeof record.gitBranch === 'string' && record.gitBranch.trim()
-              ? record.gitBranch.trim()
-              : null;
+          const fallbackBranch = state.branchByCwd.get(entry.cwd) ?? null;
           let gitBranch: string | null;
           let gitSource: GitMetadataSource;
-          if (call.gitBranchExplicit && call.gitBranch !== null) {
-            gitBranch = call.gitBranch;
+          if (entry.gitBranchExplicit && entry.gitBranch !== null) {
+            gitBranch = entry.gitBranch;
             gitSource = 'record';
-          } else if (explicitResultBranch !== null) {
-            gitBranch = explicitResultBranch;
+          } else if (explicitBranch !== null) {
+            gitBranch = explicitBranch;
             gitSource = 'record';
-          } else if (call.gitBranch !== null) {
-            gitBranch = call.gitBranch;
+          } else if (entry.gitBranch !== null) {
+            gitBranch = entry.gitBranch;
             gitSource = 'session_meta';
-          } else if (currentGitBranch !== null) {
-            gitBranch = currentGitBranch;
+          } else if (fallbackBranch !== null) {
+            gitBranch = fallbackBranch;
             gitSource = 'session_meta';
           } else {
             gitBranch = null;
@@ -238,27 +472,29 @@ export function createClaudeParser(
 
           const ev: RunEvent = {
             agent: 'Claude Code',
-            sessionId: `Claude Code/${call.sessionId}`,
-            rawSessionId: call.rawSessionId,
-            sessionIdSource: call.sessionIdSource,
+            sessionId: `Claude Code/${entry.sessionId}`,
+            rawSessionId: entry.rawSessionId,
+            sessionIdSource: entry.sessionIdSource,
             fileHash,
             callId: toolUseId,
-            cwd: call.cwd,
-            cmd: call.cmd,
-            startedAt: call.startedAt,
+            cwd: entry.cwd,
+            cmd: entry.cmd,
+            startedAt: entry.startedAt,
             completedAt:
               hasBackgroundTask || !Number.isFinite(completedTs) ? null : completedTs,
-            t: call.startedAt,
+            t: entry.startedAt,
             status,
             statusReason,
             ok,
             output,
             outputTruncated,
-            model: call.model,
+            model: entry.model,
             fileSlot: slot,
             fileName,
-            callRef: call.callRef,
+            callRef: entry.callRef,
             resultRef: ref,
+            callOrder: entry.callOrder,
+            resultOrder: hasBackgroundTask ? null : lineNumber,
           };
           if (gitBranch !== null) {
             ev.gitBranch = gitBranch;
@@ -271,14 +507,74 @@ export function createClaudeParser(
     },
 
     finish(): AdapterStreamResult {
-      const totalSkipped = skippedCalls + pending.size;
-      pending.clear();
+      let totalSkipped = skippedCalls;
+      for (const bucket of pendingByKey.values()) {
+        for (const entry of bucket) {
+          if (entry.kind === 'external') {
+            externalCandidates.push(
+              buildExternalCandidate({
+                agent: 'Claude Code',
+                toolName: entry.toolName,
+                sessionId: entry.sessionId,
+                cwd: entry.cwd,
+                hasExplicitCwdOverride: entry.hasExplicitCwdOverride,
+                hasKnownParentBranch: entry.hasKnownParentBranch,
+                startedAt: entry.startedAt,
+                callRef: entry.callRef,
+                dedupeKey: entry.dedupeKey,
+                slot,
+                outcome: 'unpaired_request',
+                completedAt: null,
+                resultRef: null,
+              })
+            );
+          } else if (entry.kind === 'bash') {
+            if (entry.ambiguousCollision) {
+              const ev: RunEvent = {
+                agent: 'Claude Code',
+                sessionId: `Claude Code/${entry.sessionId}`,
+                rawSessionId: entry.rawSessionId,
+                sessionIdSource: entry.sessionIdSource,
+                fileHash,
+                callId: entry.callId,
+                cwd: entry.cwd,
+                cmd: entry.cmd,
+                startedAt: entry.startedAt,
+                completedAt: null,
+                t: entry.startedAt,
+                status: 'unknown',
+                statusReason: 'ambiguous',
+                ok: null,
+                output: '',
+                outputTruncated: false,
+                model: entry.model,
+                fileSlot: slot,
+                fileName,
+                callRef: entry.callRef,
+                resultRef: null,
+                callOrder: entry.callOrder,
+                resultOrder: null,
+              };
+              if (entry.gitBranch !== null) {
+                ev.gitBranch = entry.gitBranch;
+                ev.gitSource = entry.gitBranchExplicit ? 'record' : 'session_meta';
+              }
+              events.push(ev);
+            } else {
+              totalSkipped++;
+            }
+          }
+        }
+      }
+      pendingByKey.clear();
       return {
         detected,
         experimental: false,
         events,
         skippedCalls: totalSkipped,
         truncatedOutputs,
+        externalCandidates,
+        recognizedRecords,
       };
     },
   };

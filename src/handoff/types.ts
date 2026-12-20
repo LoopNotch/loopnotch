@@ -14,6 +14,7 @@ export type HandoffLevel = 'case' | 'report';
 export type HandoffCaseBadge =
   | 'repeated_error'
   | 'regressed_after_success'
+  | 'ambiguous_order'
   | 'cross_branch_unconfirmed'
   | 'different_errors'
   | 'recovered_after_error'
@@ -62,6 +63,7 @@ export interface SafeCaseFact {
   hasMixedBranches: boolean;
   freshness: CheckFreshness | null;
   hasParallelRuns: boolean;
+  hasAmbiguousOrder: boolean;
   hasTruncatedError: boolean;
   hasEmptyError: boolean;
   hasTooLargeError: boolean;
@@ -77,6 +79,7 @@ export interface SafeVerifiedCheckFact {
   successOnDifferentBranch: boolean;
   recoveryBranchComparison: BranchComparison | null;
   recoveryBranchMissingSide: MissingBranchSide;
+  ambiguousOrder?: boolean;
 }
 
 export interface SafeCheckRow {
@@ -91,6 +94,7 @@ export interface SafeCheckRow {
   recoveryBranchComparison: BranchComparison | null;
   recoveryBranchMissingSide: MissingBranchSide;
   uncommittedCaveat: boolean;
+  hasAmbiguousOrder: boolean;
 }
 
 export interface HandoffFactBundle {
@@ -104,6 +108,8 @@ export interface HandoffFactBundle {
   hasCrossBranchUnconfirmed: boolean;
   hasIncompleteData: boolean;
   hasTruncatedData: boolean;
+  externalCandidateCount?: number;
+  externalDispatchErrorCount?: number;
   singleCase: SafeCaseFact | null;
 }
 

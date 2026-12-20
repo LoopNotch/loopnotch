@@ -47,6 +47,47 @@ export function isUnconfirmedRecoveryBranch(
   );
 }
 
+export function isAmbiguousOrderGroup(
+  group: Pick<CommandGroup, 'hasAmbiguousOrder' | 'classification'>
+): boolean {
+  return (
+    Boolean(group.hasAmbiguousOrder) ||
+    group.classification === 'ambiguous_order'
+  );
+}
+
+/**
+ * Bidirectionally localizes structured adapter log references between RU and EN,
+ * including arrow-joined ranges such as "Line 1 → Line 2".
+ */
+export function formatLogRef(ref: string, locale: Locale): string {
+  if (!ref) return ref;
+  const formatPart = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return raw;
+    if (locale === 'en') {
+      const lineRu = /^Строка\s+(\d+)$/i.exec(trimmed);
+      if (lineRu) return `Line ${lineRu[1]}`;
+      const msgPartRu = /^Сообщение\s+(\d+)\s*·\s*часть\s+(\d+)$/i.exec(trimmed);
+      if (msgPartRu) return `Message ${msgPartRu[1]} · part ${msgPartRu[2]}`;
+      const msgRu = /^Сообщение\s+(\d+)$/i.exec(trimmed);
+      if (msgRu) return `Message ${msgRu[1]}`;
+      return raw;
+    }
+    const lineEn = /^Line\s+(\d+)$/i.exec(trimmed);
+    if (lineEn) return `Строка ${lineEn[1]}`;
+    const msgPartEn = /^Message\s+(\d+)\s*·\s*part\s+(\d+)$/i.exec(trimmed);
+    if (msgPartEn) return `Сообщение ${msgPartEn[1]} · часть ${msgPartEn[2]}`;
+    const msgEn = /^Message\s+(\d+)$/i.exec(trimmed);
+    if (msgEn) return `Сообщение ${msgEn[1]}`;
+    return raw;
+  };
+  if (ref.includes('→')) {
+    return ref.split(/\s*→\s*/).map(formatPart).join(' → ');
+  }
+  return formatPart(ref);
+}
+
 export type VerifiedCheckDisplayKind =
   | 'confirmed'
   | 'branch_unknown'
@@ -66,6 +107,9 @@ export interface VerifiedCheckDisplayState {
 export function getVerifiedCheckDisplayState(
   check: VerifiedCheckRef
 ): VerifiedCheckDisplayState {
+  if (check.ambiguousOrder) {
+    return { kind: 'unconfirmed', tone: 'warning' };
+  }
   const hasBranch =
     typeof check.gitBranch === 'string' && check.gitBranch.trim() !== '';
   if (!hasBranch) {
@@ -110,12 +154,14 @@ export function matchesCaseFilter(
     case 'unresolved':
       return (
         group.last.ok !== true ||
+        isAmbiguousOrderGroup(group) ||
         group.classification === 'cross_branch_unconfirmed' ||
         isUnconfirmedRecoveryBranch(group)
       );
     case 'passedLatest':
       return (
         group.last.ok === true &&
+        !isAmbiguousOrderGroup(group) &&
         group.classification !== 'cross_branch_unconfirmed' &&
         !isUnconfirmedRecoveryBranch(group)
       );
@@ -136,6 +182,7 @@ export function getFilterCounts(
       if (g.cross) crossSession++;
       if (
         g.last.ok !== true ||
+        isAmbiguousOrderGroup(g) ||
         g.classification === 'cross_branch_unconfirmed' ||
         isUnconfirmedRecoveryBranch(g)
       ) {
@@ -253,6 +300,8 @@ export function classificationToBadge(
       return 'repeated_error';
     case 'regressed_after_success':
       return 'regressed_after_success';
+    case 'ambiguous_order':
+      return 'ambiguous_order';
     case 'cross_branch_unconfirmed':
       return 'cross_branch_unconfirmed';
     case 'different_errors':
@@ -334,6 +383,13 @@ export function buildWhyInReport(
         : 'В журнале несколько разных ошибок.'
     );
   }
+  if (isAmbiguousOrderGroup(group)) {
+    parts.push(
+      locale === 'en'
+        ? 'Equal timestamps prevent confirming whether the passing run or the failing run finished later — neither recovery nor regression is proven.'
+        : 'Из-за одинаковых временных меток нельзя подтвердить, завершился ли успешный или ошибочный запуск позже — ни исправление, ни регрессия не доказаны.'
+    );
+  }
   if (group.classification === 'cross_branch_unconfirmed') {
     parts.push(
       locale === 'en'
@@ -344,11 +400,19 @@ export function buildWhyInReport(
     group.recoveryBranchComparison === 'unknown' &&
     group.recoveryBranchMissingSide === 'pass'
   ) {
-    parts.push(
-      locale === 'en'
-        ? 'The latest run passed, but its Git branch is unknown in the logs — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.'
-        : 'Последний запуск прошёл успешно, но ветка неизвестна — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, исходная проверка не закрыта.'
-    );
+    if (group.passCount > 1 || Boolean(group.last.gitBranch?.trim())) {
+      parts.push(
+        locale === 'en'
+          ? 'A subsequent passing run has no recorded Git branch in the logs — neither branch match nor difference with the failing run can be confirmed, so recovery on the original branch stays unconfirmed.'
+          : 'У одного из последующих успешных запусков ветка Git не записана — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, успех на исходной ветке пока не подтверждён.'
+      );
+    } else {
+      parts.push(
+        locale === 'en'
+          ? 'The latest run passed, but its Git branch is unknown in the logs — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.'
+          : 'Последний запуск прошёл успешно, но ветка неизвестна — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, исходная проверка не закрыта.'
+      );
+    }
   } else if (
     group.recoveryBranchComparison === 'unknown' &&
     group.recoveryBranchMissingSide === 'error'
@@ -394,6 +458,11 @@ export function buildNextStepSummary(
   group: CommandGroup,
   locale: Locale
 ): string {
+  if (isAmbiguousOrderGroup(group)) {
+    return locale === 'en'
+      ? 'Equal timestamps make the order of passing and failing runs unconfirmed — neither recovery nor regression is proven. Re-run this command to confirm the current state.'
+      : 'Из-за одинаковых временных меток порядок успешного и ошибочного запусков не подтверждён — ни исправление, ни регрессия не доказаны. Повторите эту команду, чтобы подтвердить текущее состояние.';
+  }
   if (
     group.classification === 'cross_branch_unconfirmed' ||
     group.successOnDifferentBranch
@@ -438,8 +507,8 @@ export function buildNextStepSummary(
         group.freshness === 'different_commit'
       ) {
         return locale === 'en'
-          ? 'This check passed on an older branch or commit. Re-run it on the current code version if needed.'
-          : 'Проверка устарела относительно последнего известного состояния кода. При необходимости повторите её на текущей версии.';
+          ? 'This check passed on a different branch or commit than recorded later in the logs. Re-run it on the current code version if needed.'
+          : 'Позже в журналах зафиксирована другая ветка или коммит. При необходимости повторите проверку на текущей версии.';
       }
       return locale === 'en'
         ? 'The command passed. Verify it covers the target scenario and check for uncommitted changes.'

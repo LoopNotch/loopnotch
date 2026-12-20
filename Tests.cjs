@@ -547,4 +547,503 @@ const lateSwitchReport = engine.analyzeCompat([
 assert.equal(lateSwitchReport.projects[0].latestGitBranch, 'main');
 assert.equal(lateSwitchReport.projects[0].latestGitCommit, null);
 
-console.log('40 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 regressions)');
+// --- LoopNotch 0.5.0 regression checks ---
+// 24. mcp__pilot__run queued receipt stays unconfirmed external candidate (never PASS/FAIL or skipped)
+const pilotMixed = [
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool1', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '03-mixed', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: 'job j1 queued' }] } }),
+].join('\n');
+const pilotMixedRes = engine.parseLogContent(pilotMixed, 1, '03-mixed.jsonl', 0, 'en');
+assert.equal(pilotMixedRes.events.length, 1);
+assert.equal(pilotMixedRes.skip, 0);
+assert.equal(pilotMixedRes.unconfirmedExternalCalls, 1);
+assert.equal(pilotMixedRes.diagnostic.status, 'ok');
+const pilotMixedReport = engine.analyze(pilotMixedRes.events);
+const pilotMixedEval = engine.evaluateReviewFindings(pilotMixedReport, { externalCandidates: pilotMixedRes.externalCandidates });
+assert.equal(pilotMixedEval.singleRunOpenCount, 1);
+assert.equal(pilotMixedEval.externalCandidateCount, 1);
+const pilotTop = engine.selectTopNextAction(pilotMixedEval, pilotMixedReport);
+assert.equal(pilotTop.finding.ruleId, 'LN-R04-unconfirmed-outcome');
+assert.ok(!JSON.stringify(pilotMixedEval).includes('dotnet test'));
+
+// 25. mcp__pilot__run-only yields 0 shell commands and 2 external unconfirmed candidates
+const pilotOnly = [
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:00:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:00Z', type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool1', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }] } }),
+  JSON.stringify({ sessionId: '04-mcp-only', cwd: '/work/example', gitBranch: 'feat/demo', timestamp: '2026-12-17T10:01:01Z', type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: 'job j1 queued' }] } }),
+].join('\n');
+const pilotOnlyRes = engine.parseLogContent(pilotOnly, 1, '04-mcp-only.jsonl', 0, 'en');
+assert.equal(pilotOnlyRes.events.length, 0);
+assert.equal(pilotOnlyRes.skip, 0);
+assert.equal(pilotOnlyRes.unconfirmedExternalCalls, 2);
+assert.equal(pilotOnlyRes.diagnostic.status, 'no_commands');
+const pilotOnlyEval = engine.evaluateReviewFindings(engine.analyze([]), { externalCandidates: pilotOnlyRes.externalCandidates });
+assert.equal(pilotOnlyEval.externalFindings.length, 1);
+assert.equal(pilotOnlyEval.externalFindings[0].ruleId, 'LN-R05-external-unconfirmed');
+
+// --- LoopNotch 0.5.0 Codex review regression checks (P0.1-P0.3, P1.1-P1.3) ---
+function claudeLine(sessionId, cwd, gitBranch, timestamp, role, content) {
+  return JSON.stringify({
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(gitBranch !== undefined ? { gitBranch } : {}),
+    timestamp,
+    type: role,
+    message: { role, content },
+  });
+}
+
+// 26. P0.1: race, race2, cwd, normal, and same-session same-cwd ambiguous collision
+{
+  const raceLog = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+  ].join('\n');
+  const raceParsed = engine.parseBatch([{ name: 'race.jsonl', size: Buffer.byteLength(raceLog), text: raceLog }], 'en');
+  assert.equal(raceParsed.events.length, 1);
+  assert.equal(raceParsed.events[0].status, 'error');
+  assert.equal(raceParsed.events[0].output, '2 tests failed');
+  assert.equal(raceParsed.externalCandidates.length, 1);
+  assert.equal(raceParsed.externalCandidates[0].outcome, 'queued');
+
+  const race2Log = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+  ].join('\n');
+  const race2Parsed = engine.parseBatch([{ name: 'race2.jsonl', size: Buffer.byteLength(race2Log), text: race2Log }], 'en');
+  assert.equal(race2Parsed.events.length, 0);
+  assert.equal(race2Parsed.externalCandidates.length, 1);
+  assert.equal(race2Parsed.externalCandidates[0].outcome, 'queued');
+
+  const cwdLog = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('02-other-branch', '/work/other', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('02-other-branch', '/work/other', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+  ].join('\n');
+  const cwdParsed = engine.parseBatch([{ name: 'cwd.jsonl', size: Buffer.byteLength(cwdLog), text: cwdLog }], 'en');
+  assert.equal(cwdParsed.events.length, 1);
+  assert.equal(cwdParsed.events[0].status, 'error');
+  assert.equal(cwdParsed.events[0].cwd, '/work/example');
+  assert.equal(cwdParsed.externalCandidates.length, 1);
+  assert.equal(cwdParsed.externalCandidates[0].outcome, 'queued');
+
+  const normalLog = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+  ].join('\n');
+  const normalParsed = engine.parseBatch([{ name: 'normal.jsonl', size: Buffer.byteLength(normalLog), text: normalLog }], 'en');
+  assert.equal(normalParsed.events.length, 1);
+  assert.equal(normalParsed.events[0].status, 'error');
+  assert.equal(normalParsed.externalCandidates.length, 1);
+  assert.equal(normalParsed.externalCandidates[0].outcome, 'queued');
+
+  const sameCwdAmbLog = [
+    claudeLine('amb-s', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'dup', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('amb-s', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'dup', name: 'mcp__pilot__run', input: { command: ['pytest', '-q'] } }]),
+    claudeLine('amb-s', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'dup', is_error: false, content: '10 passed' }]),
+  ].join('\n');
+  const sameCwdAmbParsed = engine.parseBatch([{ name: 'amb.jsonl', size: Buffer.byteLength(sameCwdAmbLog), text: sameCwdAmbLog }], 'en');
+  assert.equal(sameCwdAmbParsed.events.length, 1);
+  assert.equal(sameCwdAmbParsed.events[0].status, 'unknown');
+  assert.equal(sameCwdAmbParsed.events[0].statusReason, 'ambiguous');
+  assert.equal(sameCwdAmbParsed.events[0].ok, null);
+  assert.equal(sameCwdAmbParsed.externalCandidates.length, 1);
+  assert.equal(sameCwdAmbParsed.externalCandidates[0].outcome, 'unpaired_request');
+}
+
+// 27. P0.2: nobranch, A -> B -> A return (no bleed), project isolation, Codex multi-session isolation
+{
+  const nobranchLog = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+    claudeLine('isolated-new-session', '/work/example', undefined, '2026-12-17T10:01:00Z', 'assistant', [{ type: 'tool_use', id: 'tool1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('isolated-new-session', '/work/example', undefined, '2026-12-17T10:01:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: '38 tests passed' }]),
+  ].join('\n');
+  const nbParsed = engine.parseBatch([{ name: 'nobranch.jsonl', size: Buffer.byteLength(nobranchLog), text: nobranchLog }], 'en');
+  assert.equal(nbParsed.events[0].gitBranch, 'feat/demo');
+  assert.equal(nbParsed.events[1].gitBranch || null, null);
+  const nbReport = engine.analyze(nbParsed.events);
+  assert.equal(nbReport.groups[0].recoveryBranchComparison, 'unknown');
+  assert.equal(nbReport.groups[0].recoveredAfterFailure, false);
+  assert.equal(engine.isOpenVerificationGroup(nbReport.groups[0]), true);
+
+  const abaLog = [
+    claudeLine('sA', '/work/example', 'feat/alpha', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'a1', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('sA', '/work/example', 'feat/alpha', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'a1', is_error: true, content: '1 failed' }]),
+    claudeLine('sB', '/work/example', 'feat/beta', '2026-12-17T10:00:10Z', 'assistant', [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'echo b' } }]),
+    claudeLine('sB', '/work/example', 'feat/beta', '2026-12-17T10:00:11Z', 'user', [{ type: 'tool_result', tool_use_id: 'b1', is_error: false, content: 'b' }]),
+    claudeLine('sA', '/work/example', undefined, '2026-12-17T10:00:20Z', 'assistant', [{ type: 'tool_use', id: 'a2', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('sA', '/work/example', undefined, '2026-12-17T10:00:21Z', 'user', [{ type: 'tool_result', tool_use_id: 'a2', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const abaParsed = engine.parseBatch([{ name: 'aba.jsonl', size: Buffer.byteLength(abaLog), text: abaLog }], 'en');
+  const sARuns = abaParsed.events.filter((e) => e.cmd === 'pytest -q');
+  assert.equal(sARuns[0].gitBranch, 'feat/alpha');
+  assert.equal(sARuns[1].gitBranch, 'feat/alpha');
+
+  const projectLog = [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+    claudeLine('isolated-new-session', '/work/other', undefined, '2026-12-17T10:01:00Z', 'assistant', [{ type: 'tool_use', id: 'tool1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('isolated-new-session', '/work/other', undefined, '2026-12-17T10:01:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: '38 tests passed' }]),
+  ].join('\n');
+  const projectParsed = engine.parseBatch([{ name: 'project.jsonl', size: Buffer.byteLength(projectLog), text: projectLog }], 'en');
+  assert.equal(projectParsed.events[0].gitBranch, 'feat/demo');
+  assert.equal(projectParsed.events[1].gitBranch || null, null);
+  const projectReport = engine.analyze(projectParsed.events);
+  assert.equal(projectReport.groups.length, 2);
+  assert.deepEqual(projectReport.groups.map((g) => g.classification), ['single_run', 'single_run']);
+
+  const codexIso = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-a', cwd: '/work/one', git: { branch: 'feat/cx-a', commit_hash: '1111111111111111111111111111111111111111' } } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-b', cwd: '/work/two' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:03Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 0\nOutput:\npass' } }),
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-a', cwd: '/work/one' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:02Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 1\nOutput:\nfail' } }),
+  ].join('\n');
+  const cxParsed = engine.parseBatch([{ name: 'cx-iso.jsonl', size: Buffer.byteLength(codexIso), text: codexIso }], 'en');
+  assert.equal(cxParsed.events.length, 2);
+  const cxA = cxParsed.events.find((e) => e.rawSessionId === 'cx-a');
+  const cxB = cxParsed.events.find((e) => e.rawSessionId === 'cx-b');
+  assert.equal(cxA.status, 'error');
+  assert.equal(cxA.gitBranch, 'feat/cx-a');
+  assert.equal(cxB.status, 'ok');
+  assert.equal(cxB.gitBranch || null, null);
+  assert.equal(cxB.gitCommit || null, null);
+}
+
+// 28. P0.3: control vs control2 identical ambiguous_order + proven single-session sequential tie-break
+{
+  const mkControl = (secondSid) => [
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('02-other-branch', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: true, content: '2 tests failed' }]),
+    claudeLine(secondSid, '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine(secondSid, '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool1', is_error: false, content: '38 tests passed' }]),
+  ].join('\n');
+  const c1Text = mkControl('distinct');
+  const c2Text = mkControl('000-distinct');
+  const c1Parsed = engine.parseBatch([{ name: 'control.jsonl', size: Buffer.byteLength(c1Text), text: c1Text }], 'en');
+  const c2Parsed = engine.parseBatch([{ name: 'control2.jsonl', size: Buffer.byteLength(c2Text), text: c2Text }], 'en');
+  const c1Rep = engine.analyze(c1Parsed.events);
+  const c2Rep = engine.analyze(c2Parsed.events);
+  assert.equal(c1Rep.groups[0].classification, 'ambiguous_order');
+  assert.equal(c2Rep.groups[0].classification, 'ambiguous_order');
+  assert.equal(c1Rep.groups[0].hasAmbiguousOrder, true);
+  assert.equal(c2Rep.groups[0].hasAmbiguousOrder, true);
+  assert.equal(c1Rep.groups[0].recoveredAfterFailure, false);
+  assert.equal(c2Rep.groups[0].recoveredAfterFailure, false);
+  assert.equal(engine.isOpenVerificationGroup(c1Rep.groups[0]), true);
+  assert.equal(engine.isOpenVerificationGroup(c2Rep.groups[0]), true);
+  const c1Eval = engine.evaluateReviewFindings(c1Rep);
+  const c2Eval = engine.evaluateReviewFindings(c2Rep);
+  const c1Amb = c1Eval.findings.find((f) => f.reasonCode === 'ambiguous_run_order');
+  const c2Amb = c2Eval.findings.find((f) => f.reasonCode === 'ambiguous_run_order');
+  assert.ok(c1Amb && c1Amb.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.ok(c2Amb && c2Amb.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(c1Amb.evidenceRefs.length, 2);
+  assert.equal(c2Amb.evidenceRefs.length, 2);
+  assert.equal(
+    engine.buildCaseHandoff(c1Rep.groups[0], 'brief', { locale: 'en' }).text,
+    engine.buildCaseHandoff(c2Rep.groups[0], 'brief', { locale: 'en' }).text
+  );
+  assert.equal(
+    engine.buildCaseHandoff(c1Rep.groups[0], 'brief', { locale: 'ru' }).text,
+    engine.buildCaseHandoff(c2Rep.groups[0], 'brief', { locale: 'ru' }).text
+  );
+
+  // Equal-timestamp proven single-session same-file sequential order (reversed callIds)
+  const seqTieLog = [
+    claudeLine('seq-1', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'zzz-first', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('seq-1', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'user', [{ type: 'tool_result', tool_use_id: 'zzz-first', is_error: true, content: '1 failed' }]),
+    claudeLine('seq-1', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'aaa-second', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('seq-1', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'user', [{ type: 'tool_result', tool_use_id: 'aaa-second', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const seqParsed = engine.parseBatch([{ name: 'seq-tie.jsonl', size: Buffer.byteLength(seqTieLog), text: seqTieLog }], 'en');
+  assert.equal(engine.isProvablyAfter(seqParsed.events[1], seqParsed.events[0]), true);
+  const seqRep = engine.analyze(seqParsed.events);
+  assert.equal(seqRep.groups[0].classification, 'recovered_after_error');
+  assert.equal(seqRep.groups[0].hasAmbiguousOrder, false);
+}
+
+// 29. P1.1: ext-1 + ext-2 -> 2 unique / 2 scopes, ext-1 + ext-1 -> 1 unique
+{
+  const ext1 = [
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+  ].join('\n');
+  const ext2 = [
+    claudeLine('04-mcp-only', '/work/other', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/other', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+  ].join('\n');
+  const pDiff = engine.parseBatch([
+    { name: 'ext-1.jsonl', size: Buffer.byteLength(ext1), text: ext1 },
+    { name: 'ext-2.jsonl', size: Buffer.byteLength(ext2), text: ext2 },
+  ], 'en');
+  const uDiff = engine.deduplicateExternalCandidates(pDiff.externalCandidates);
+  assert.equal(uDiff.length, 2);
+  assert.equal(new Set(uDiff.map((c) => c.scopeHash)).size, 2);
+
+  const pSame = engine.parseBatch([
+    { name: 'ext-1a.jsonl', size: Buffer.byteLength(ext1), text: ext1 },
+    { name: 'ext-1b.jsonl', size: Buffer.byteLength(ext1), text: ext1 },
+  ], 'en');
+  assert.equal(engine.deduplicateExternalCandidates(pSame.externalCandidates).length, 1);
+}
+
+// 30. P1.2: sha-1 + sha-2 -> no older/newer wording in EN/RU findings or handoffs, refs [2, 1]
+{
+  const sha1 = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'sha-1', cwd: '/work/project', git: { branch: 'main', commit_hash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } } }),
+    JSON.stringify({ timestamp: '2026-12-15T08:01:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'callsha-1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-15T08:01:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'callsha-1', output: 'Process exited with code 0\nOutput:\nOK' } }),
+  ].join('\n');
+  const sha2 = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'sha-2', cwd: '/work/project', git: { branch: 'main', commit_hash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } } }),
+    JSON.stringify({ timestamp: '2026-12-15T08:03:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'callsha-2', name: 'exec_command', arguments: '{"cmd":"pwd"}' } }),
+    JSON.stringify({ timestamp: '2026-12-15T08:03:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'callsha-2', output: 'Process exited with code 0\nOutput:\nOK' } }),
+  ].join('\n');
+  const shaParsed = engine.parseBatch([
+    { name: 'sha-1.jsonl', size: Buffer.byteLength(sha1), text: sha1 },
+    { name: 'sha-2.jsonl', size: Buffer.byteLength(sha2), text: sha2 },
+  ], 'en');
+  const shaRep = engine.analyze(shaParsed.events);
+  const shaEval = engine.evaluateReviewFindings(shaRep);
+  const shaFinding = shaEval.findings.find((f) => f.reasonCode === 'different_commit_recorded');
+  assert.ok(shaFinding);
+  assert.deepEqual(shaFinding.evidenceRefs.map((r) => r.groupNumber), [2, 1]);
+  const fEn = JSON.stringify(engine.renderFindingText(shaFinding, 'en'));
+  const fRu = JSON.stringify(engine.renderFindingText(shaFinding, 'ru'));
+  assert.ok(!/\b(older|newer)\b/i.test(fEn));
+  assert.ok(!/(более стар|более нов|устаревш)/i.test(fRu));
+  const shaGroup = shaRep.groups.find((g) => g.freshness === 'different_commit');
+  const hEn = engine.buildCaseHandoff(shaGroup, 'brief', { locale: 'en' }).text;
+  const hRu = engine.buildCaseHandoff(shaGroup, 'brief', { locale: 'ru' }).text;
+  assert.ok(!/\b(older|newer)\b/i.test(hEn));
+  assert.ok(!/(более стар|более нов|устаревш)/i.test(hRu));
+}
+
+// 31. P1.3: mixedreceipt -> separate external_dispatch_error (observed) + external_job_queued_no_result (insufficient_data)
+{
+  const mixedLog = [
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 'tool0', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool0', is_error: false, content: 'job j0 queued' }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:01:00Z', 'assistant', [{ type: 'tool_use', id: 'tool1', name: 'mcp__pilot__run', input: { command: ['dotnet', 'test', '--project', 'Example.Tests'], cwd: 'src' } }]),
+    claudeLine('04-mcp-only', '/work/example', 'feat/demo', '2026-12-17T10:01:01Z', 'user', [{ type: 'tool_result', tool_use_id: 'tool1', is_error: true, content: 'dispatch rejected' }]),
+  ].join('\n');
+  const mixedParsed = engine.parseBatch([{ name: 'mixedreceipt.jsonl', size: Buffer.byteLength(mixedLog), text: mixedLog }], 'en');
+  const mixedEval = engine.evaluateReviewFindings(engine.analyze(mixedParsed.events), { externalCandidates: mixedParsed.externalCandidates });
+  const extErr = mixedEval.findings.find((f) => f.reasonCode === 'external_dispatch_error');
+  const extQueued = mixedEval.findings.find((f) => f.reasonCode === 'external_job_queued_no_result');
+  assert.ok(extErr && extErr.status === 'observed');
+  assert.ok(extQueued && extQueued.status === 'insufficient_data');
+  assert.equal(mixedEval.externalDispatchErrorCount, 1);
+  assert.equal(mixedEval.externalCandidateCount, 2);
+}
+
+// --- LoopNotch 0.5.0 r3 evidence integrity checks ---
+// 32. Issue 1: recovery evidence refs (two-passes, multiple, two-fail, no-meta, intermediate unknown-branch PASS)
+{
+  const mkBash = (sid, cid, branch, isError, content, ts) => [
+    claudeLine(sid, '/work/example', branch, ts, 'assistant', [{ type: 'tool_use', id: cid, name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine(sid, '/work/example', branch, ts, 'user', [{ type: 'tool_result', tool_use_id: cid, ...(isError === undefined ? {} : { is_error: isError }), content }]),
+  ].join('\n');
+
+  const twoPasses = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/a', false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const tpRep = engine.analyze(engine.parseLogContent(twoPasses, 1, 'two-passes.jsonl').events);
+  assert.equal(tpRep.groups[0].runs.length, 3);
+  assert.equal(tpRep.groups[0].last.callRef, 'Строка 5');
+  assert.equal(tpRep.groups[0].last.gitBranch, 'feat/b');
+  const tpR01 = engine.evaluateReviewFindings(tpRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(tpR01.reasonCode, 'same_branch_recovery_observed');
+  assert.deepEqual(tpR01.evidenceRefs.map((r) => [r.runIndex, r.callRef, r.role]), [
+    [0, 'Строка 1', 'failure'],
+    [1, 'Строка 3', 'pass'],
+  ]);
+
+  const multiple = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/b', false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/a', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const mR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(multiple, 1, 'multiple.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.deepEqual(mR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 5', 'pass'],
+  ]);
+
+  const twoFail = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', 'feat/b', true, '1 failed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/a', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const tfR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(twoFail, 1, 'two-fail.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(tfR01.reasonCode, 'pass_on_different_branch');
+  assert.deepEqual(tfR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 3', 'failure'],
+    ['Строка 5', 'pass'],
+  ]);
+
+  const noMeta = [
+    mkBash('s0', 't0', null, true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+  ].join('\n');
+  const nmR01 = engine.evaluateReviewFindings(engine.analyze(engine.parseLogContent(noMeta, 1, 'no-meta.jsonl').events))
+    .findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(nmR01.status, 'insufficient_data');
+  assert.equal(nmR01.isOpen, false);
+  assert.equal(nmR01.reasonCode, 'both_branches_unknown');
+  assert.deepEqual(nmR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+
+  const interUnknown = [
+    mkBash('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+    mkBash('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+    mkBash('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+  ].join('\n');
+  const iuRep = engine.analyze(engine.parseLogContent(interUnknown, 1, 'inter.jsonl').events);
+  assert.equal(iuRep.groups[0].last.callRef, 'Строка 5');
+  const iuR01 = engine.evaluateReviewFindings(iuRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(iuR01.reasonCode, 'pass_branch_unknown');
+  assert.deepEqual(iuR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+}
+
+// 33. Issue 2: 5 exit-code control cases in CJS engine
+{
+  // Explicit numeric exit code 0 (Codex)
+  const codexZero = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-0', cwd: '/work/example' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c0', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c0', output: JSON.stringify({ output: 'ok', metadata: { exit_code: 0 } }) } }),
+  ].join('\n');
+  const czEv = engine.parseLogContent(codexZero, 1, 'cx0.jsonl').events;
+  assert.equal(czEv[0].statusReason, 'exit_zero');
+  const czR04 = engine.evaluateReviewFindings(engine.analyze(czEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(czR04.reasonCode, 'latest_run_passed_exit_zero');
+  assert.ok(engine.renderFindingText(czR04, 'en').whatIsVisible.includes('exit code 0'));
+  assert.ok(engine.renderFindingText(czR04, 'ru').whatIsVisible.includes('с кодом 0'));
+
+  // Non-zero exit code (Codex)
+  const codexFail = [
+    JSON.stringify({ type: 'session_meta', payload: { id: 'cx-1', cwd: '/work/example' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:00Z', type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'exec_command', arguments: '{"cmd":"pytest -q"}' } }),
+    JSON.stringify({ timestamp: '2026-12-17T10:00:01Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ output: '1 failed', metadata: { exit_code: 1 } }) } }),
+  ].join('\n');
+  const cfEv = engine.parseLogContent(codexFail, 1, 'cx1.jsonl').events;
+  assert.equal(cfEv[0].status, 'error');
+  assert.equal(cfEv[0].statusReason, 'exit_nonzero');
+  const cfR04 = engine.evaluateReviewFindings(engine.analyze(cfEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(cfR04.isOpen, true);
+  assert.equal(cfR04.status, 'observed');
+
+  // Claude is_error: false -> tool_ok + neutral EN/RU wording
+  const clOk = [
+    claudeLine('cl-ok', '/work/example', null, '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('cl-ok', '/work/example', null, '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const clOkEv = engine.parseLogContent(clOk, 1, 'cl-ok.jsonl').events;
+  assert.equal(clOkEv[0].status, 'ok');
+  assert.equal(clOkEv[0].statusReason, 'tool_ok');
+  const clOkFindings = engine.evaluateReviewFindings(engine.analyze(clOkEv)).findings;
+  const clOkR04 = clOkFindings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  const clOkR02 = clOkFindings.find((f) => f.ruleId === 'LN-R02-commit-applicability');
+  assert.equal(clOkR04.reasonCode, 'latest_run_passed');
+  for (const f of [clOkR04, clOkR02]) {
+    assert.ok(!/\b(?:exit\s*(?:code\s*)?0|exited\s*(?:with\s*(?:code\s*)?)?0)\b/i.test(JSON.stringify(engine.renderFindingText(f, 'en'))));
+    assert.ok(!/код(?:ом)?(?:\s+завершения)?\s*0\b/i.test(JSON.stringify(engine.renderFindingText(f, 'ru'))));
+  }
+
+  // Missing status
+  const clMiss = [
+    claudeLine('cl-m', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'pytest -q' } }]),
+    claudeLine('cl-m', '/work/example', 'feat/a', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', content: 'output' }]),
+  ].join('\n');
+  const clMissEv = engine.parseLogContent(clMiss, 1, 'cl-m.jsonl').events;
+  assert.equal(clMissEv[0].status, 'unknown');
+  assert.equal(clMissEv[0].statusReason, 'missing_status');
+  const clMissR04 = engine.evaluateReviewFindings(engine.analyze(clMissEv)).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(clMissR04.isOpen, true);
+  assert.equal(clMissR04.reasonCode, 'missing_exit_status');
+
+  // External queued receipt
+  const extQueued = [
+    claudeLine('ext-s', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'mcp__pilot__run', input: { command: ['pytest', '-q'] } }]),
+    claudeLine('ext-s', '/work/example', 'feat/a', '2026-12-17T10:00:01Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: false, content: 'job j1 queued' }]),
+  ].join('\n');
+  const extParsed = engine.parseLogContent(extQueued, 1, 'ext.jsonl');
+  assert.equal(extParsed.events.length, 0);
+  assert.equal(extParsed.externalCandidates.length, 1);
+  assert.equal(extParsed.externalCandidates[0].outcome, 'queued');
+  const extEval = engine.evaluateReviewFindings(engine.analyze([]), { externalCandidates: extParsed.externalCandidates });
+  assert.equal(extEval.externalFindings.length, 1);
+  assert.equal(extEval.externalFindings[0].ruleId, 'LN-R05-external-unconfirmed');
+  assert.equal(extEval.externalFindings[0].isOpen, true);
+}
+
+// 34. LoopNotch 0.5.0 final: mid-unknown intermediate passing run wording across presets and locales
+{
+  const midUnknownRaw = [
+    claudeLine('s0', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s0', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: true, content: '1 failed' }]),
+    claudeLine('s1', '/work/example', undefined, '2026-12-17T10:01:00Z', 'assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s1', '/work/example', undefined, '2026-12-17T10:01:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: '1 passed' }]),
+    claudeLine('s2', '/work/example', 'feat/b', '2026-12-17T10:02:00Z', 'assistant', [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s2', '/work/example', 'feat/b', '2026-12-17T10:02:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const midRep = engine.analyze(engine.parseLogContent(midUnknownRaw, 1, 'mid-unknown.jsonl').events);
+  assert.equal(midRep.groups.length, 1);
+  const midGroup = midRep.groups[0];
+  assert.equal(midGroup.last.callRef, 'Строка 5');
+  assert.deepEqual(midGroup.runs.map((r) => r.gitBranch || null), ['feat/a', null, 'feat/b']);
+  assert.equal(midGroup.recoveryBranchComparison, 'unknown');
+  assert.equal(midGroup.recoveryBranchMissingSide, 'pass');
+  assert.equal(engine.isOpenVerificationGroup(midGroup), true);
+  const midR01 = engine.evaluateReviewFindings(midRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(midR01.reasonCode, 'pass_branch_unknown');
+  assert.deepEqual(midR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+  const midSel = engine.getDefaultSelection(midRep);
+  for (const preset of ['brief', 'checklist', 'continuation_prompt']) {
+    for (const locale of ['ru', 'en']) {
+      const caseText = engine.buildCaseHandoff(midGroup, preset, { locale }).text;
+      const repText = engine.buildReportHandoff(midRep, midSel, preset, { locale }).text;
+      for (const text of [caseText, repText]) {
+        assert.ok(!text.includes('feat/a'), `leaked feat/a in ${preset}/${locale}`);
+        assert.ok(!text.includes('feat/b'), `leaked feat/b in ${preset}/${locale}`);
+        if (locale === 'ru') {
+          assert.ok(text.toLowerCase().includes('у одного из последующих успешных запусков ветка не записана'), `missing RU phrase in ${preset}`);
+          assert.ok(text.toLowerCase().includes('успех на исходной ветке пока не подтверждён'), `missing RU unconfirmed phrase in ${preset}`);
+          assert.ok(!/последний запуск(?:\s+в\s+[^.,;]+)?\s+прошёл успешно,\s*(?:но|однако)\s+ветк/i.test(text), `blamed latest run in RU ${preset}`);
+        } else {
+          assert.ok(/subsequent passing run/i.test(text), `missing EN phrase in ${preset}`);
+          assert.ok(/not yet confirmed/i.test(text), `missing EN unconfirmed phrase in ${preset}`);
+          assert.ok(!/latest run(?:\s+in\s+[^.,;]+)?\s+passed,\s*but\s+(?:its|the)\s+(?:git\s+)?branch/i.test(text), `blamed latest run in EN ${preset}`);
+        }
+      }
+    }
+  }
+}
+
+console.log('51 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity + 1 LoopNotch 0.5.0 final handoff wording)');

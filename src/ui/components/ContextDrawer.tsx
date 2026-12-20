@@ -13,6 +13,7 @@ import type { Dictionary, Locale } from '../../i18n/index';
 import {
   classificationToBadge,
   getCaseSafeTitle,
+  isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
 } from '../utils';
 import { HandoffEditor } from './HandoffEditor';
@@ -28,6 +29,8 @@ interface ContextDrawerProps {
   customLabels: Record<string, string>;
   onCustomLabelChange: (groupKey: string, label: string) => void;
   preferredProjectId?: number;
+  externalCandidateCount?: number;
+  externalDispatchErrorCount?: number;
   resetNonce: number;
   locale: Locale;
   dict: Dictionary;
@@ -39,6 +42,7 @@ function getBadgeTone(badge: HandoffCaseBadge): string {
     case 'repeated_error':
     case 'regressed_after_success':
       return 'tone-error';
+    case 'ambiguous_order':
     case 'cross_branch_unconfirmed':
     case 'different_errors':
     case 'unknown_latest':
@@ -62,6 +66,8 @@ export function ContextDrawer({
   customLabels,
   onCustomLabelChange,
   preferredProjectId,
+  externalCandidateCount = 0,
+  externalDispatchErrorCount = 0,
   resetNonce,
   locale,
   dict,
@@ -148,6 +154,8 @@ export function ContextDrawer({
     taskGoal,
     customLabels,
     locale,
+    externalCandidateCount,
+    externalDispatchErrorCount,
   });
 
   return (
@@ -267,14 +275,18 @@ export function ContextDrawer({
                   const checked = selection.selectedGroupKeys.includes(
                     group.key
                   );
+                  const isAmbiguousOrder = isAmbiguousOrderGroup(group);
                   const isUnknownBranch = isUnconfirmedRecoveryBranch(group);
                   const badge = classificationToBadge(group.classification);
-                  const badgeTone = isUnknownBranch
-                    ? 'tone-warning'
-                    : getBadgeTone(badge);
-                  const badgeLabel = isUnknownBranch
-                    ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-                    : dict.handoffBadges[badge];
+                  const badgeTone =
+                    isAmbiguousOrder || isUnknownBranch
+                      ? 'tone-warning'
+                      : getBadgeTone(badge);
+                  const badgeLabel = isAmbiguousOrder
+                    ? dict.classifications.ambiguous_order
+                    : isUnknownBranch
+                      ? dict.caseDetail.unknownBranchUnconfirmedVerdict
+                      : dict.handoffBadges[badge];
                   const customLabel = customLabels[group.key] ?? '';
                   const safeTitle = getCaseSafeTitle(
                     group,

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it, vi } from 'vitest';
 import { parseLogContent } from '../src/adapters';
-import { matchCcusageToReport } from '../src/ccusage/index';
+import { isOpenVerificationGroup, matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
+import { evaluateReviewFindings } from '../src/core/findings';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { detectInitialLocale, getDictionary } from '../src/i18n/index';
@@ -1013,5 +1014,247 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
     expect(enChecklist).toContain('Last successful check for project 1');
     expect(enChecklist).toContain('branch unknown, relevance unconfirmed');
     expect(ruChecklist).toContain('ветка неизвестна, актуальность не подтверждена');
+  });
+
+  it('P0.3/P1.2/P1.3: produces identical ambiguous-order handoffs, neutral commit wording, and split external notes', () => {
+    const t = Date.parse('2026-12-19T12:00:00Z');
+    const makePair = (passSid: string, failSid: string) => [
+      makeEvent({
+        agent: 'Codex',
+        sessionId: passSid,
+        callId: 'c-pass',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'ok',
+        output: 'ok',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+      makeEvent({
+        agent: 'Claude Code',
+        sessionId: failSid,
+        callId: 'c-fail',
+        cwd: '/repo/eq',
+        cmd: 'pytest -q',
+        status: 'error',
+        output: 'boom',
+        startedAt: t,
+        completedAt: t + 1000,
+      }),
+    ];
+
+    const rep1 = analyze(makePair('a-pass', 'z-fail'));
+    const rep2 = analyze(makePair('z-pass', 'a-fail'));
+    const sel1 = getDefaultSelection(rep1);
+    const sel2 = getDefaultSelection(rep2);
+
+    for (const locale of ['en', 'ru'] as const) {
+      for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+        const c1 = buildCaseHandoff(rep1.groups[0]!, preset, { locale }).text;
+        const c2 = buildCaseHandoff(rep2.groups[0]!, preset, { locale }).text;
+        const r1 = buildReportHandoff(rep1, sel1, preset, { locale }).text;
+        const r2 = buildReportHandoff(rep2, sel2, preset, { locale }).text;
+        expect(c1).toBe(c2);
+        expect(r1).toBe(r2);
+        expect(c1).not.toContain('## Recent passing checks');
+        expect(c1).not.toContain('## Последние успешные проверки');
+        if (locale === 'en') {
+          expect(c1).toMatch(/equal timestamps/i);
+          expect(c1).not.toMatch(/recovered|regressed/i);
+        } else {
+          expect(c1).toMatch(/одинаков/i);
+          expect(c1).not.toMatch(/восстановлено|вернулась после/i);
+        }
+      }
+    }
+
+    // P1.2: no older/newer commit wording in EN or RU handoffs
+    const shaRep = analyze([
+      makeEvent({ cmd: 'pytest', status: 'ok', gitBranch: 'main', gitCommit: 'aaa1111', startedAt: t }),
+      makeEvent({ cmd: 'git rev-parse HEAD', status: 'ok', output: 'bbb2222', gitBranch: 'main', gitCommit: 'bbb2222', startedAt: t + 2000 }),
+      makeEvent({ cmd: 'npm run lint', status: 'error', output: 'lint fail', gitBranch: 'main', gitCommit: 'bbb2222', startedAt: t + 3000 }),
+    ]);
+    const shaSel = {
+      selectedProjectId: 1,
+      allowMixProjects: false,
+      selectedGroupKeys: shaRep.groups.map((g) => g.key),
+    };
+    const shaEn = buildReportHandoff(shaRep, shaSel, 'brief', { locale: 'en' }).text;
+    const shaRu = buildReportHandoff(shaRep, shaSel, 'brief', { locale: 'ru' }).text;
+    const shaCaseEn = buildCaseHandoff(shaRep.groups.find((g) => g.cmd === 'pytest')!, 'brief', { locale: 'en' }).text;
+    expect(shaEn).not.toMatch(/\b(older|newer)\b/i);
+    expect(shaCaseEn).toContain('different commit than recorded later in the logs on this branch');
+    expect(shaCaseEn).not.toMatch(/\b(older|newer)\b/i);
+    expect(shaRu).not.toMatch(/стар|нов(?:ый|ого|ее)/i);
+
+    // P1.3: externalCallsNote distinguishes dispatch errors from queued/unconfirmed requests
+    const mixedEn = buildCaseHandoff(rep1.groups[0]!, 'checklist', {
+      locale: 'en',
+      externalCandidateCount: 2,
+      externalDispatchErrorCount: 1,
+    }).text;
+    const mixedRu = buildCaseHandoff(rep1.groups[0]!, 'checklist', {
+      locale: 'ru',
+      externalCandidateCount: 2,
+      externalDispatchErrorCount: 1,
+    }).text;
+    expect(mixedEn).toContain('1 dispatch error (rejected, did not enter execution)');
+    expect(mixedEn).toContain('1 queued/unconfirmed request');
+    expect(mixedRu).toContain('1 ошибка отправки (отклонено, не передано на выполнение)');
+    expect(mixedRu).toContain('1 в очереди/без подтверждённого результата');
+  });
+
+  it('r3: qualifies two-passes handoff without claiming latest run was on failing branch or exit code 0, and clarifies intermediate pass_branch_unknown', () => {
+    const claudeLine = (sessionId: string, callId: string, gitBranch: string | null, isError: boolean, content: string, ts: string) => [
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        gitBranch,
+        timestamp: ts,
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: callId, name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId,
+        cwd: '/work/example',
+        gitBranch,
+        timestamp: ts,
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, is_error: isError, content }] },
+      }),
+    ].join('\n');
+
+    const twoPassesRaw = [
+      claudeLine('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+      claudeLine('s1', 't1', 'feat/a', false, '1 passed', '2026-12-17T10:01:00Z'),
+      claudeLine('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+    ].join('\n');
+    const twoPassesRep = analyze(parseLogContent(twoPassesRaw, 1, 'two-passes.jsonl').events);
+    const twoPassesGroup = twoPassesRep.groups[0]!;
+
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      const enText = buildCaseHandoff(twoPassesGroup, preset, { locale: 'en' }).text;
+      const ruText = buildCaseHandoff(twoPassesGroup, preset, { locale: 'ru' }).text;
+      expect(enText).not.toMatch(/latest run in .* passed on the same branch/i);
+      expect(ruText).not.toMatch(/Последний запуск в .* прошёл успешно на той же ветке/i);
+      expect(enText).not.toMatch(/\b(?:exit\s*(?:code\s*)?0|exited\s*(?:with\s*(?:code\s*)?)?0)\b/i);
+      expect(ruText).not.toMatch(/код(?:ом)?(?:\s+завершения)?\s*0\b/i);
+      if (preset === 'brief') {
+        expect(enText).toContain('After the failure, a subsequent run passed on that same branch, and the latest run in Claude Code passed.');
+        expect(ruText).toContain('После ошибки зафиксирован успешный запуск на той же ветке, и последний запуск в Claude Code прошёл успешно.');
+      }
+    }
+
+    // Intermediate unknown-branch PASS followed by later different-branch PASS
+    const interRaw = [
+      claudeLine('s0', 't0', 'feat/a', true, '1 failed', '2026-12-17T10:00:00Z'),
+      claudeLine('s1', 't1', null, false, '1 passed', '2026-12-17T10:01:00Z'),
+      claudeLine('s2', 't2', 'feat/b', false, '1 passed', '2026-12-17T10:02:00Z'),
+    ].join('\n');
+    const interRep = analyze(parseLogContent(interRaw, 1, 'inter.jsonl').events);
+    const interGroup = interRep.groups[0]!;
+    const interSel = getDefaultSelection(interRep);
+    for (const preset of ['checklist', 'continuation_prompt'] as const) {
+      const enCase = buildCaseHandoff(interGroup, preset, { locale: 'en' }).text;
+      const enRep = buildReportHandoff(interRep, interSel, preset, { locale: 'en' }).text;
+      for (const text of [enCase, enRep]) {
+        expect(text).not.toContain('latest run passed, but its branch could not be determined');
+        expect(text).toContain('a subsequent passing run lacked branch metadata (branch could not be determined)');
+      }
+    }
+  });
+
+  it('final 0.5.0: mid-unknown.jsonl clarifies intermediate unknown-branch passing run across all presets, locales, and levels', () => {
+    const raw = [
+      JSON.stringify({
+        sessionId: 's0',
+        cwd: '/work/example',
+        gitBranch: 'feat/a',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's0',
+        cwd: '/work/example',
+        gitBranch: 'feat/a',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't0', is_error: true, content: '1 failed' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's1',
+        cwd: '/work/example',
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's1',
+        cwd: '/work/example',
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: '1 passed' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's2',
+        cwd: '/work/example',
+        gitBranch: 'feat/b',
+        timestamp: '2026-12-17T10:02:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's2',
+        cwd: '/work/example',
+        gitBranch: 'feat/b',
+        timestamp: '2026-12-17T10:02:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '1 passed' }] },
+      }),
+    ].join('\n');
+
+    const report = analyze(parseLogContent(raw, 1, 'mid-unknown.jsonl').events);
+    expect(report.groups).toHaveLength(1);
+    const group = report.groups[0]!;
+    expect(group.last.callRef).toBe('Строка 5');
+    expect(group.runs).toHaveLength(3);
+    expect(group.runs.map((r) => r.gitBranch ?? null)).toEqual(['feat/a', null, 'feat/b']);
+    expect(group.recoveryBranchComparison).toBe('unknown');
+    expect(group.recoveryBranchMissingSide).toBe('pass');
+    expect(isOpenVerificationGroup(group)).toBe(true);
+
+    const r01 = evaluateReviewFindings(report).findings.find(
+      (f) => f.ruleId === 'LN-R01-branch-verification'
+    )!;
+    expect(r01.reasonCode).toBe('pass_branch_unknown');
+    expect(r01.evidenceRefs.map((r) => [r.callRef, r.role])).toEqual([
+      ['Строка 1', 'failure'],
+      ['Строка 3', 'pass'],
+    ]);
+
+    const sel = getDefaultSelection(report);
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      for (const locale of ['ru', 'en'] as const) {
+        const caseText = buildCaseHandoff(group, preset, { locale }).text;
+        const repText = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseText, repText]) {
+          expect(text).not.toContain('feat/a');
+          expect(text).not.toContain('feat/b');
+          expect(text).not.toContain('/work/example');
+          expect(text).not.toContain('dotnet test');
+          expect(text).not.toContain('Example.Tests');
+          if (locale === 'ru') {
+            expect(text.toLowerCase()).toContain('у одного из последующих успешных запусков ветка не записана');
+            expect(text.toLowerCase()).toContain('успех на исходной ветке пока не подтверждён');
+            expect(text).not.toMatch(/последний запуск(?:\s+в\s+[^.,;]+)?\s+прошёл успешно,\s*(?:но|однако)\s+ветк/i);
+          } else {
+            expect(text).toMatch(/subsequent passing run/i);
+            expect(text).toMatch(/not yet confirmed/i);
+            expect(text).not.toMatch(/latest run(?:\s+in\s+[^.,;]+)?\s+passed,\s*but\s+(?:its|the)\s+(?:git\s+)?branch/i);
+          }
+        }
+      }
+    }
   });
 });

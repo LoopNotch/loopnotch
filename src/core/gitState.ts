@@ -63,13 +63,42 @@ const GIT_GLOBAL_VALUE_FLAGS = new Set([
   '--exec-path',
 ]);
 
+function compareOptionalOrder(a?: number | null, b?: number | null): number {
+  const aFinite = typeof a === 'number' && Number.isFinite(a);
+  const bFinite = typeof b === 'number' && Number.isFinite(b);
+  if (aFinite && bFinite) {
+    return a - b;
+  }
+  if (aFinite !== bFinite) {
+    return aFinite ? -1 : 1;
+  }
+  return 0;
+}
+
 function compareChronological(a: RunEvent, b: RunEvent): number {
   if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
   const aComp = a.completedAt ?? Number.MAX_SAFE_INTEGER;
   const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
   if (aComp !== bComp) return aComp - bComp;
-  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
-  return a.callRef.localeCompare(b.callRef);
+  const sidDiff = a.sessionId.localeCompare(b.sessionId);
+  if (sidDiff !== 0) return sidDiff;
+  const hashDiff = (a.fileHash ?? '').localeCompare(b.fileHash ?? '');
+  if (hashDiff !== 0) return hashDiff;
+  if (a.fileHash && a.fileHash === b.fileHash) {
+    const callOrderDiff = compareOptionalOrder(a.callOrder, b.callOrder);
+    if (callOrderDiff !== 0) return callOrderDiff;
+    const resultOrderDiff = compareOptionalOrder(a.resultOrder, b.resultOrder);
+    if (resultOrderDiff !== 0) return resultOrderDiff;
+  }
+  const callDiff = a.callId.localeCompare(b.callId);
+  if (callDiff !== 0) return callDiff;
+  const cmdDiff = a.cmd.localeCompare(b.cmd);
+  if (cmdDiff !== 0) return cmdDiff;
+  const cwdDiff = a.cwd.localeCompare(b.cwd);
+  if (cwdDiff !== 0) return cwdDiff;
+  const refDiff = a.callRef.localeCompare(b.callRef);
+  if (refDiff !== 0) return refDiff;
+  return a.fileSlot - b.fileSlot;
 }
 
 function tokenizeSimple(segment: string): string[] {
