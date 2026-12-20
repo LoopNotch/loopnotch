@@ -4,11 +4,11 @@
 
 Compare shell commands across AI coding sessions, spot repeated failures and see which branch passed. Prepare a handoff for your next agent or add a ccusage report to decide which session to review first.
 
-[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.2/LoopNotch.html) · [Release v0.4.2](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.2) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
+[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) · [Release v0.5.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.5.0) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
 
-**Local candidate 0.5.0 (unpublished).** Public download links above point to published `v0.4.2`. Local candidate `0.5.0` adds a pure, deterministic rule layer (`LN-R01`–`LN-R05`) with evidence links and a single recommended first check, explicit visibility of unconfirmed Claude Code `mcp__pilot__run` requests (queued receipt ≠ PASS/FAIL or verified working directory), import-order invariance, clearer repeat-filter scope (pointing to single-run open checks in **All commands**), planned-check wording in handoffs, and a refined voluntary `ProInterestPanel`.
+**New in 0.5.0.** LoopNotch suggests one check to run first. Follow its evidence links to the recorded runs and see what is still unknown. A queue receipt for a Claude Code `mcp__pilot__run` request leaves the outcome unconfirmed.
 
-**New in 0.4.2 (published).** In `git switch -q main && pytest -q`, the test can fail after Git has already switched branches. LoopNotch clears the old branch and commit until the log records fresh evidence. A subsequent passing run stays visible and the original failure stays open.
+**Branch tracking.** In `git switch -q main && pytest -q`, the test can fail after Git has already switched branches. LoopNotch clears the old branch and commit until the log records fresh evidence. A subsequent passing run stays visible and the original failure stays open.
 
 OpenCode V2 exports (`opencode session export`) are supported. [Try the branch-switch walkthrough](https://loopnotch.github.io/branch-switch/) or [the ccusage example](https://loopnotch.github.io/ccusage/).
 
@@ -123,11 +123,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.4.2-bundle.zip` against `dist\SHA256SUMS.txt`.)*
+*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.5.0-bundle.zip` against `dist\SHA256SUMS.txt`.)*
 
 Then verify the standalone artifact offline:
 
-1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.4.2-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
+1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.5.0-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
 2. Confirm zero network requests in DevTools.
 3. Inspect the **Atlas** demo, switch to **Priority tutorial (fictional)**, toggle **Open-check sessions first**, remove the `ccusage` report to verify log-only recovery, and click **Clear** to verify full in-RAM reset.
 
@@ -135,4 +135,4 @@ Then verify the standalone artifact offline:
 
 ## License
 
-LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.4.2](https://github.com/LoopNotch/loopnotch/tree/v0.4.2). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
+LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.5.0](https://github.com/LoopNotch/loopnotch/tree/v0.5.0). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).

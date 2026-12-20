@@ -4,11 +4,11 @@
 
 LoopNotch сравнивает команды из разных сессий ИИ-агентов, группирует одинаковые ошибки и показывает, на какой ветке прошёл тест. Подготовьте сводку следующему агенту или добавьте отчёт ccusage, чтобы выбрать, какую сессию проверить первой.
 
-[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.4.2/LoopNotch.html) · [Релиз v0.4.2](https://github.com/LoopNotch/loopnotch/releases/tag/v0.4.2) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
+[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) · [Релиз v0.5.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.5.0) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
 
-**Локальный кандидат 0.5.0 (не опубликован).** Ссылки выше ведут на опубликованный релиз `v0.4.2`. Кандидат `0.5.0` добавляет чистый детерминированный слой правил (`LN-R01`–`LN-R05`) с привязкой к доказательствам и одним первым действием, явный учёт неподтверждённых внешних запусков Claude Code `mcp__pilot__run` (квитанция очереди ≠ PASS/FAIL или рабочий каталог), независимость от порядка импорта файлов, пояснение области фильтров повторов (одиночные открытые проверки во «Все команды»), пометку будущих проверок в сводке и уточнённую добровольную панель `ProInterestPanel`.
+**Новое в 0.5.0.** LoopNotch предлагает, что проверить первым. Откройте основания рекомендации, чтобы перейти к запускам в журнале и увидеть, каких данных не хватает. Для запросов Claude Code `mcp__pilot__run` с квитанцией о постановке в очередь результат остаётся неизвестным.
 
-**Новое в 0.4.2 (опубликовано).** После `git switch -q main && pytest -q` код ошибки может относиться к тесту, хотя ветка уже сменилась. LoopNotch сбрасывает прежние ветку и коммит, пока в журнале не появятся новые сведения. Прошедший тест остаётся видимым, а исходная ошибка остаётся открытой.
+**Отслеживание ветки.** После `git switch -q main && pytest -q` код ошибки может относиться к тесту, хотя ветка уже сменилась. LoopNotch сбрасывает прежние ветку и коммит, пока в журнале не появятся новые сведения. Прошедший тест остаётся видимым, а исходная ошибка остаётся открытой.
 
 Поддерживается экспорт OpenCode V2 (`opencode session export`). [Разбор смены ветки](https://loopnotch.github.io/branch-switch/?lang=ru) · [Пример с ccusage](https://loopnotch.github.io/ccusage/?lang=ru).
 
@@ -123,11 +123,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.4.2-bundle.zip` с `dist\SHA256SUMS.txt`.)*
+*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.5.0-bundle.zip` с `dist\SHA256SUMS.txt`.)*
 
 Затем проверьте автономный HTML без сети:
 
-1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.4.2-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
+1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.5.0-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
 2. Убедитесь в отсутствии сетевых запросов в DevTools.
 3. Проверьте демо **Atlas**, переключитесь на **Учебный пример (вымышленный)**, включите **Сначала сессии с открытыми проверками**, удалите отчёт `ccusage` (убедившись, что анализ журналов сохранился) и нажмите **Очистить** для полного сброса состояния в памяти.
 
@@ -135,4 +135,4 @@ node Tests.cjs
 
 ## Лицензия
 
-LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.4.2](https://github.com/LoopNotch/loopnotch/tree/v0.4.2). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).
+LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.5.0](https://github.com/LoopNotch/loopnotch/tree/v0.5.0). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).

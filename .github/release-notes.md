@@ -1,22 +1,16 @@
-**LoopNotch 0.5.0 (local candidate, unpublished)** adds verifiable rule-based findings with evidence links and surfaces unconfirmed external run requests (`mcp__pilot__run`) separately from shell commands.
+**Which check should you rerun first?** Open [LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) in a desktop browser and try the built-in Atlas example. Follow the evidence from the recommended check to the runs on the timeline.
 
-### What changed in 0.5.0 (local candidate)
+### What's new
 
-- **Pure verifiable rule layer (`LN-R01`–`LN-R05`):** Each finding carries a stable `ruleId`, `ruleVersion` (`1.0.0`), local `caseId`, checked condition, status (`observed`, `not_found`, or `insufficient_data`), reason, missing-data note, evidence event references, and next step — without copying raw commands, paths, stderr, branches, commits, session IDs, or tokens.
-- **Single top next action:** Shows one highest-priority check first (based on verification importance and evidence sufficiency; optional `ccusage` session spend breaks ties only within equal open priority tiers) with direct jump-to-evidence focus in the run timeline.
-- **What is visible / What is unknown / What to check:** Case details group rule conclusions and clickable evidence references cleanly without stacking duplicate banners; raw commands and error output stay collapsed by default for imported logs.
-- **Unconfirmed external execution visibility:** Recognizes observed Claude Code `mcp__pilot__run` requests with `queued` / accepted receipts separately from shell commands and skipped calls. A receipt or `is_error: false` never fabricates PASS/FAIL or guesses the background working directory.
-- **Import-order invariance & filter scope clarity:** Timestamp tie-breaking uses content-derived keys before `fileSlot`, and repeat filters explicitly note that single-run open checks live under **All commands**.
-- **Handoff & ProInterestPanel refinement:** Planned/recommended checks are explicitly marked as future (not yet run), unconfirmed external request counts are surfaced safely, and the voluntary `ProInterestPanel` clarifies the proposed delta-review workflow with an opt-in `mailto:` link.
+- Each finding shows the rule it matched, the runs behind it and any missing evidence. Optional ccusage data can break ties between equally urgent checks.
+- A passing run on a different or unknown branch leaves the original failure open. Handoffs distinguish completed runs from suggested next steps, even when only an intermediate run lacks branch information.
+- Claude Code requests for `mcp__pilot__run` appear separately. A queued or accepted request has no confirmed test result.
+- Import order no longer decides between otherwise tied runs. The repeat filter points to **All commands** for single-run open checks.
 
-### Preserved from 0.4.2
+### Files and limits
 
-All 0.4.1/0.4.2 Git branch tracking and compound/semicolon/trailing-`--`/depth-1 literal shell-wrapper invalidation guarantees remain unchanged.
+Download the HTML alone, or choose the ZIP for the guide and sample logs. Verify downloads against `SHA256SUMS.txt`. Analysis runs locally, including offline. Review any handoff you edit before sharing it. Please keep private logs out of public issues.
 
-### Limits
+LoopNotch reads selected logs only. It cannot inspect your working tree or reliably infer Git changes inside arbitrary shell scripts. External request detection is limited to the tool named above. Pro is a proposal, with no paid features in this release.
 
-- Only observed `mcp__pilot__run` dispatch requests are recognized; final completion status parsers are not invented without real completion log contracts.
-- Shell-grammar limits from 0.4.2 (pipelines, `||`, subshells, multiline scripts, substitutions, wrappers deeper than 1 level) remain unchanged.
-- All analysis runs offline in browser tab RAM with strict SHA-256 CSP (`connect-src 'none'`).
-
-[Repository](https://github.com/LoopNotch/loopnotch) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.4.2/LICENSE) · [Share feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
+[Guide](https://loopnotch.github.io/guide.html) · [MPL 2.0](https://github.com/LoopNotch/loopnotch/blob/v0.5.0/LICENSE) · [Feedback](https://github.com/LoopNotch/loopnotch/issues/new?template=feedback.yml)
