@@ -8,6 +8,7 @@ import type {
   HandoffSelectionState,
   SafeCaseFact,
   SafeCheckRow,
+  SafeCompoundCheckHintSummary,
   SafeVerifiedCheckFact,
 } from './types';
 
@@ -49,6 +50,13 @@ function pluralRuns(n: number, locale: Locale): string {
     return `${n} ${n === 1 ? 'run' : 'runs'}`;
   }
   return `${n} ${pluralRu(n, 'запуск', 'запуска', 'запусков')}`;
+}
+
+function pluralRecords(n: number, locale: Locale): string {
+  if (locale === 'en') {
+    return `${n} ${n === 1 ? 'record' : 'records'}`;
+  }
+  return `${n} ${pluralRu(n, 'запись', 'записи', 'записей')}`;
 }
 
 function pluralSessionsLocative(n: number, locale: Locale): string {
@@ -126,6 +134,63 @@ function hasUnknownRegressionBranch(
     c.regressionBranchComparison === 'unknown' &&
     (c.regressionBranchMissingSide === 'pass' || c.regressionBranchMissingSide === 'error')
   );
+}
+
+function hasCwdMismatch(
+  item: Pick<SafeCaseFact, 'unlinkedCwdMismatchCount'>
+): boolean {
+  return (item.unlinkedCwdMismatchCount ?? 0) > 0;
+}
+
+function cwdMismatchSentence(
+  c: Pick<
+    SafeCaseFact,
+    'unlinkedCwdMismatchCount' | 'unlinkedCwdMismatchChronology' | 'isVerificationCheck'
+  >,
+  locale: Locale
+): string {
+  const count = c.unlinkedCwdMismatchCount ?? 0;
+  if (count <= 0) return '';
+  const isCheck = c.isVerificationCheck;
+  if (locale === 'en') {
+    const noun = isCheck ? 'check' : 'command';
+    if (c.unlinkedCwdMismatchChronology === 'after_latest') {
+      return count > 1
+        ? `Only the previous run's result is known in this directory; later ${count} request(s) for the same ${noun} only matched response(s) under a different working directory and cannot be linked here (neither pass nor failure of those calls is claimed).`
+        : `Only the previous run's result is known in this directory; the same ${noun} was requested later, and its response recorded a different working directory, so the result cannot be linked to this directory (neither pass nor failure of that later call is claimed).`;
+    }
+    return `An unlinked request (${count}) for the same ${noun} only matched response(s) under a different working directory; chronology is ambiguous, so it is unknown which call ran later or what the unlinked call returned.`;
+  }
+  const nounGen = isCheck ? 'той же проверки' : 'той же команды';
+  const nounAcc = isCheck ? 'та же проверка' : 'та же команда';
+  if (c.unlinkedCwdMismatchChronology === 'after_latest') {
+    return count > 1
+      ? `В этой папке известен только результат предыдущего запуска; позже ${pluralRu(count, 'зафиксирован', 'зафиксировано', 'зафиксировано')} ещё ${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} ${nounGen}, но ответ для них пришёл с другой рабочей папкой — результат нельзя связать с этой папкой (успех или ошибка этих вызовов не утверждается).`
+      : `В этой папке известен только результат предыдущего запуска; позже запрошена ${nounAcc}, но ответ пришёл с другой рабочей папкой — результат нельзя связать с этой папкой (успех или ошибка более позднего вызова не утверждается).`;
+  }
+  return `Также ${pluralRu(count, 'зафиксирован', 'зафиксировано', 'зафиксировано')} ${count} ${pluralRu(count, 'несопоставленный запрос', 'несопоставленных запроса', 'несопоставленных запросов')} ${nounGen} с ответом под другой рабочей папкой; хронология неоднозначна — нельзя утверждать, какой вызов был позже или каков его итог.`;
+}
+
+function cwdMismatchShortNote(
+  item: Pick<SafeCheckRow, 'unlinkedCwdMismatchCount' | 'unlinkedCwdMismatchChronology'> & {
+    isVerificationCheck?: boolean;
+  },
+  locale: Locale
+): string {
+  if ((item.unlinkedCwdMismatchCount ?? 0) <= 0) return '';
+  const isCheck = item.isVerificationCheck !== false;
+  if (item.unlinkedCwdMismatchChronology === 'after_latest') {
+    return locale === 'en'
+      ? isCheck
+        ? 'same check requested later; result cannot be linked to this directory'
+        : 'same command requested later; result cannot be linked to this directory'
+      : isCheck
+        ? 'позже запрошена та же проверка; результат нельзя связать с этой папкой'
+        : 'позже запрошена та же команда; результат нельзя связать с этой папкой';
+  }
+  return locale === 'en'
+    ? 'unlinked call under differing working directory (order ambiguous)'
+    : 'несопоставленный вызов с другой папкой (порядок неясен)';
 }
 
 function statusLabel(status: RunStatus, locale: Locale): string {
@@ -246,14 +311,32 @@ function verifiedCheckCaveatSuffix(
       ? ' — relevance unconfirmed'
       : ' — актуальность не подтверждена';
   }
+  if (vc.unlinkedCwdMismatchChronology === 'after_latest') {
+    return locale === 'en'
+      ? ' — only prior run known; same check requested later with differing working directory'
+      : ' — известен только предыдущий запуск; позже запрошена та же проверка с другой рабочей папкой';
+  }
+  if (vc.unlinkedCwdMismatchChronology === 'ambiguous') {
+    return locale === 'en'
+      ? ' — unlinked call with differing working directory (order ambiguous)'
+      : ' — несопоставленный вызов с другой рабочей папкой (порядок неясен)';
+  }
   return '';
 }
 
 function branchConfirmationSuffix(
   item: Pick<
     SafeCheckRow,
-    'successOnDifferentBranch' | 'recoveryBranchComparison' | 'recoveryBranchMissingSide'
-  > & { freshness?: CheckFreshness | null; passCount?: number },
+    | 'successOnDifferentBranch'
+    | 'recoveryBranchComparison'
+    | 'recoveryBranchMissingSide'
+    | 'unlinkedCwdMismatchCount'
+    | 'unlinkedCwdMismatchChronology'
+  > & {
+    freshness?: CheckFreshness | null;
+    passCount?: number;
+    isVerificationCheck?: boolean;
+  },
   locale: Locale,
   hasMultiplePasses = false
 ): string {
@@ -284,6 +367,9 @@ function branchConfirmationSuffix(
         ? 'failing run branch unknown; branch match/difference unconfirmed'
         : 'ветку запуска с ошибкой установить нельзя; совпадение или различие веток не подтверждено';
     }
+  }
+  if ((item.unlinkedCwdMismatchCount ?? 0) > 0) {
+    return cwdMismatchShortNote(item, locale);
   }
   return '';
 }
@@ -364,6 +450,9 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
           }
           return `The latest run in ${c.lastAgent} passed on the same branch.`;
         }
+        if (hasCwdMismatch(c)) {
+          return `The confirmed run in ${c.lastAgent} passed. ${cwdMismatchSentence(c, 'en')}`;
+        }
         return `The latest run in ${c.lastAgent} passed.`;
       case 'error':
         return `The latest run in ${c.lastAgent} failed.`;
@@ -391,6 +480,9 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
           return `После ошибки зафиксирован успешный запуск на той же ветке, и последний запуск в ${c.lastAgent} прошёл успешно.`;
         }
         return `Последний запуск в ${c.lastAgent} прошёл успешно на той же ветке.`;
+      }
+      if (hasCwdMismatch(c)) {
+        return `Подтверждённый запуск в ${c.lastAgent} прошёл успешно. ${cwdMismatchSentence(c, 'ru')}`;
       }
       return `Последний запуск в ${c.lastAgent} прошёл успешно.`;
     case 'error':
@@ -487,6 +579,9 @@ function describeCaseErrors(c: SafeCaseFact, locale: Locale): string {
         : 'Часть выводов ошибок пуста, усечена или слишком велика в журнале.'
     );
   }
+  if (hasCwdMismatch(c) && c.lastStatus !== 'ok') {
+    parts.push(cwdMismatchSentence(c, locale));
+  }
   return parts.join(' ');
 }
 
@@ -510,6 +605,11 @@ function buildCaseRecommendation(c: SafeCaseFact, locale: Locale): string {
     return locale === 'en'
       ? 'Before the next step, verify the actual outcome of the unfinished or canceled run and check the state of related files.'
       : 'Перед следующим шагом уточни фактический результат незавершённого или отменённого запуска и проверь состояние связанных файлов.';
+  }
+  if (hasCwdMismatch(c)) {
+    return locale === 'en'
+      ? `Inspect the unlinked call record(s) in the source log and re-run ${c.safeLabel} in the target directory if needed to confirm the outcome (future check, not yet run).`
+      : `Проверь несопоставленную запись в исходном журнале и при необходимости повтори ${formatLabelAccusativeRu(c)} в целевой папке, чтобы подтвердить результат (будущая проверка, ещё не выполнена).`;
   }
   if (c.freshness === 'different_branch' || c.freshness === 'different_commit') {
     return locale === 'en'
@@ -650,6 +750,30 @@ function externalCallsNote(
   return `Дополнительно зафиксировано ${n} ${pluralRu(n, 'запрос', 'запроса', 'запросов')} внешнего запуска: ${errors} ${pluralRu(errors, 'ошибка', 'ошибки', 'ошибок')} отправки (отклонено, не передано на выполнение) и ${unconfirmed} в очереди/без подтверждённого результата (квитанция подтверждает отправку только для этих записанных запросов, а не PASS/FAIL или рабочий каталог).`;
 }
 
+function compoundHintsNote(
+  summary: SafeCompoundCheckHintSummary | null | undefined,
+  locale: Locale
+): string {
+  if (!summary || summary.recordCount === 0) {
+    return '';
+  }
+  const recordsText = pluralRecords(summary.recordCount, locale);
+  const labels = summary.safeLabels.join(', ');
+  if (summary.canceledCount === summary.recordCount) {
+    return locale === 'en'
+      ? `Possible checks in compound commands (${recordsText}: ${labels}): the whole command was canceled and check execution is not confirmed; only the overall command result is known and no separate check result was recorded.`
+      : `Возможные проверки в составных командах (${recordsText}: ${labels}): вся команда была отменена, запуск проверки не подтверждён; известен результат всей команды, отдельный результат проверки не записан.`;
+  }
+  if (summary.canceledCount > 0) {
+    return locale === 'en'
+      ? `Possible checks in compound commands (${recordsText}: ${labels}, including ${summary.canceledCount} canceled — canceled commands do not confirm check execution): only the overall command result is known and no separate check result was recorded.`
+      : `Возможные проверки в составных командах (${recordsText}: ${labels}, из них отменено: ${summary.canceledCount} — при отмене запуск проверки не подтверждён): известен результат всей команды, отдельный результат проверки не записан.`;
+  }
+  return locale === 'en'
+    ? `Possible checks in compound commands (${recordsText}: ${labels}): only the overall command result is known and no separate check result was recorded.`
+    : `Возможные проверки в составных командах (${recordsText}: ${labels}): известен результат всей команды, отдельный результат проверки не записан.`;
+}
+
 function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
   const paragraphs: string[] = [];
 
@@ -667,6 +791,10 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
         ? 'No commands selected for the summary. Available log data cannot confirm the state of the task or current code version.'
         : 'Команды для сводки не выбраны. По доступным данным нельзя подтвердить состояние задачи или текущей версии кода.'
     );
+    const hintNote = compoundHintsNote(bundle.compoundCheckHints, locale);
+    if (hintNote) {
+      paragraphs.push(hintNote);
+    }
     return paragraphs.join('\n\n');
   }
 
@@ -680,6 +808,8 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
         bundle.externalDispatchErrorCount
       );
       if (extNote) paragraphs.push(extNote);
+      const hintNote = compoundHintsNote(bundle.compoundCheckHints, locale);
+      if (hintNote) paragraphs.push(hintNote);
       return paragraphs.join('\n\n');
     }
 
@@ -693,7 +823,11 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
     sentences.push(lastRunSentence(c, locale));
     if (c.freshness && c.freshness !== 'needs_attention') {
       sentences.push(
-        describeFreshnessSentence(c.freshness, locale, hasUnknownRecoveryBranch(c))
+        describeFreshnessSentence(
+          c.freshness,
+          locale,
+          hasUnknownRecoveryBranch(c) || hasCwdMismatch(c)
+        )
       );
     }
     if (bundle.verifiedChecks.length > 0 && c.lastStatus !== 'ok') {
@@ -717,6 +851,8 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
       bundle.externalDispatchErrorCount
     );
     if (extNote) sentences.push(extNote);
+    const hintNote = compoundHintsNote(bundle.compoundCheckHints, locale);
+    if (hintNote) sentences.push(hintNote);
     paragraphs.push(sentences.join(' '));
     return paragraphs.join('\n\n');
   }
@@ -748,7 +884,10 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
             ? `${chk.safeLabel} (conflicting equal-timestamp outcomes, order unconfirmed)`
             : `${chk.safeLabel} (конфликтующие исходы с одинаковым временем, порядок не подтверждён)`;
         }
-        const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+        const hasAmbiguity =
+          chk.successOnDifferentBranch ||
+          hasUnknownRecoveryBranch(chk) ||
+          hasCwdMismatch(chk);
         const confirmNote = branchConfirmationSuffix(
           chk,
           locale,
@@ -790,6 +929,14 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
   const targetedBranchAmbiguous = bundle.cases.filter(
     (c) => !c.hasAmbiguousOrder && (c.successOnDifferentBranch || hasUnknownRecoveryBranch(c))
   );
+  const targetedCwdMismatch = bundle.cases.filter(
+    (c) =>
+      !c.hasAmbiguousOrder &&
+      !c.successOnDifferentBranch &&
+      !hasUnknownRecoveryBranch(c) &&
+      hasCwdMismatch(c) &&
+      c.lastStatus === 'ok'
+  );
   if (targetedOrderAmbiguous.length > 0) {
     const labels = targetedOrderAmbiguous
       .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
@@ -808,6 +955,15 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
         ? `These logs cannot confirm the state of the entire task or current working tree. Before re-running, confirm the target branch and current code version, then re-run only ${labels} if needed.`
         : `По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева. Перед повторной проверкой уточни целевую ветку и актуальное состояние кода, затем при необходимости повтори только ${labels}.`
     );
+  } else if (targetedCwdMismatch.length > 0) {
+    const labels = targetedCwdMismatch
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    paragraphs.push(
+      locale === 'en'
+        ? `These logs cannot confirm the state of the entire task or current working tree. Inspect the unlinked call record(s) and re-run ${labels} in the target directory if needed to confirm the outcome (future check, not yet run).`
+        : `По этим данным нельзя подтвердить состояние всей задачи или текущего рабочего дерева. Проверь несопоставленные записи и при необходимости повтори ${labels} в целевой папке, чтобы подтвердить результат (будущая проверка, ещё не выполнена).`
+    );
   } else {
     paragraphs.push(
       locale === 'en'
@@ -823,6 +979,10 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
   );
   if (extNote) {
     paragraphs.push(extNote);
+  }
+  const hintNote = compoundHintsNote(bundle.compoundCheckHints, locale);
+  if (hintNote) {
+    paragraphs.push(hintNote);
   }
 
   return paragraphs.join('\n\n');
@@ -852,7 +1012,11 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
             `tools: ${agentsText}`,
             c.hasAmbiguousOrder
               ? 'latest status: conflicting equal-timestamp outcomes, order unconfirmed'
-              : `latest status: ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})`,
+              : c.lastStatus === 'ok' && hasCwdMismatch(c)
+                ? c.unlinkedCwdMismatchChronology === 'after_latest'
+                  ? `prior confirmed status: ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})`
+                  : `confirmed status: ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})`
+                : `latest status: ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})`,
           ]
         : [
             `запусков: ${c.totalRuns}`,
@@ -860,7 +1024,11 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
             `инструменты: ${agentsText}`,
             c.hasAmbiguousOrder
               ? 'последний статус: конфликтующие исходы с одинаковым временем, порядок не подтверждён'
-              : `последний статус: ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})`,
+              : c.lastStatus === 'ok' && hasCwdMismatch(c)
+                ? c.unlinkedCwdMismatchChronology === 'after_latest'
+                  ? `предыдущий подтверждённый статус: ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})`
+                  : `подтверждённый статус: ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})`
+                : `последний статус: ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})`,
           ];
 
     if (c.errorClusters.length >= 2) {
@@ -903,7 +1071,10 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
       }
     }
     if (c.freshness) {
-      const hasAmbiguity = c.successOnDifferentBranch || hasUnknownRecoveryBranch(c);
+      const hasAmbiguity =
+        c.successOnDifferentBranch ||
+        hasUnknownRecoveryBranch(c) ||
+        hasCwdMismatch(c);
       const formattedFreshness = formatAmbiguousFreshnessLabel(
         c.freshness,
         hasAmbiguity,
@@ -927,6 +1098,9 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
         );
       }
     }
+    if (hasCwdMismatch(c)) {
+      details.push(cwdMismatchShortNote(c, locale));
+    }
     factLines.push(`- ${c.safeLabel}: ${details.join('; ')}.`);
   }
 
@@ -947,7 +1121,10 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
       );
       continue;
     }
-    const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+    const hasAmbiguity =
+      chk.successOnDifferentBranch ||
+      hasUnknownRecoveryBranch(chk) ||
+      hasCwdMismatch(chk);
     const fText = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
     const confirmNote = branchConfirmationSuffix(
       chk,
@@ -1030,6 +1207,9 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
           : `- ${c.safeLabel}: последний запуск завершился ошибкой.`
       );
     }
+    if (hasCwdMismatch(c)) {
+      riskLines.push(`- ${c.safeLabel}: ${cwdMismatchSentence(c, locale)}`);
+    }
     if (
       c.unknownCount > 0 ||
       c.canceledCount > 0 ||
@@ -1059,6 +1239,10 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
   if (extNoteChecklist) {
     riskLines.push(`- ${extNoteChecklist}`);
   }
+  const hintNoteChecklist = compoundHintsNote(bundle.compoundCheckHints, locale);
+  if (hintNoteChecklist) {
+    riskLines.push(`- ${hintNoteChecklist}`);
+  }
   if (riskLines.length === 0) {
     riskLines.push(
       locale === 'en'
@@ -1075,8 +1259,18 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
   const branchAmbiguousCases = bundle.cases.filter(
     (c) => !c.hasAmbiguousOrder && (c.successOnDifferentBranch || hasUnknownRecoveryBranch(c))
   );
+  const cwdMismatchCases = bundle.cases.filter(
+    (c) => !c.hasAmbiguousOrder && hasCwdMismatch(c)
+  );
   const hasErrors = bundle.cases.some((c) => c.lastStatus === 'error' || c.failCount > 0);
-  const hasIncompleteRunData = bundle.hasIncompleteData || bundle.hasTruncatedData;
+  const hasIncompleteRunData = bundle.cases.some(
+    (c) =>
+      c.unknownCount > 0 ||
+      c.canceledCount > 0 ||
+      c.hasEmptyError ||
+      c.hasTruncatedError ||
+      c.hasTooLargeError
+  );
   const hasMissingBranches = bundle.cases.some(
     (c) => hasUnknownRecoveryBranch(c) || hasUnknownRegressionBranch(c)
   );
@@ -1102,6 +1296,16 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
       locale === 'en'
         ? `- Confirm the target branch and current code version, then re-run only ${labels} if needed.`
         : `- Уточнить целевую ветку и актуальную версию кода, затем при необходимости повторить только ${labels}.`
+    );
+  }
+  if (cwdMismatchCases.length > 0) {
+    const labels = cwdMismatchCases
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    checkLines.push(
+      locale === 'en'
+        ? `- Inspect unlinked call record(s) with differing working directory and re-run ${labels} in the target directory if needed (future check, not yet run).`
+        : `- Проверить несопоставленные записи с другой рабочей папкой и при необходимости повторить ${labels} в целевой папке (будущая проверка, ещё не выполнена).`
     );
   }
   if (hasErrors) {
@@ -1185,7 +1389,10 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
           ? `- ${c.safeLabel}: ${counts.join(', ')}; conflicting equal-timestamp outcomes (${toolsText}), order unconfirmed.`
           : `- ${c.safeLabel}: ${counts.join(', ')}; конфликтующие исходы с одинаковым временем (${toolsText}), порядок не подтверждён.`;
       }
-      const hasAmbiguity = c.successOnDifferentBranch || hasUnknownRecoveryBranch(c);
+      const hasAmbiguity =
+        c.successOnDifferentBranch ||
+        hasUnknownRecoveryBranch(c) ||
+        hasCwdMismatch(c);
       const formattedFreshness = c.freshness
         ? formatAmbiguousFreshnessLabel(c.freshness, hasAmbiguity, locale)
         : '';
@@ -1196,9 +1403,21 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
         : '';
       const confirmNote = branchConfirmationSuffix(c, locale);
       const confirmSuffix = confirmNote ? `; ${confirmNote}` : '';
+      const resultLabel =
+        c.lastStatus === 'ok' && hasCwdMismatch(c)
+          ? locale === 'en'
+            ? c.unlinkedCwdMismatchChronology === 'after_latest'
+              ? 'prior confirmed result — passed'
+              : 'confirmed result — passed'
+            : c.unlinkedCwdMismatchChronology === 'after_latest'
+              ? 'предыдущий подтверждённый результат — успех'
+              : 'подтверждённый результат — успех'
+          : locale === 'en'
+            ? `latest result — ${statusLabel(c.lastStatus, 'en')}`
+            : `последний результат — ${statusLabel(c.lastStatus, 'ru')}`;
       return locale === 'en'
-        ? `- ${c.safeLabel}: ${counts.join(', ')}; latest result — ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`
-        : `- ${c.safeLabel}: ${counts.join(', ')}; последний результат — ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`;
+        ? `- ${c.safeLabel}: ${counts.join(', ')}; ${resultLabel} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`
+        : `- ${c.safeLabel}: ${counts.join(', ')}; ${resultLabel} (${c.lastAgent})${freshnessSuffix}${confirmSuffix}.`;
     });
     sections.push(
       locale === 'en'
@@ -1250,10 +1469,22 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       );
     }
     for (const c of passedCases) {
+      const statusClause =
+        c.lastStatus === 'ok' && hasCwdMismatch(c)
+          ? locale === 'en'
+            ? c.unlinkedCwdMismatchChronology === 'after_latest'
+              ? `prior confirmed status — ${statusLabel(c.lastStatus, 'en')}`
+              : `confirmed status — ${statusLabel(c.lastStatus, 'en')}`
+            : c.unlinkedCwdMismatchChronology === 'after_latest'
+              ? `предыдущий подтверждённый статус — ${statusLabel(c.lastStatus, 'ru')}`
+              : `подтверждённый статус — ${statusLabel(c.lastStatus, 'ru')}`
+          : locale === 'en'
+            ? `latest status — ${statusLabel(c.lastStatus, 'en')}`
+            : `последний статус — ${statusLabel(c.lastStatus, 'ru')}`;
       lines.push(
         locale === 'en'
-          ? `- ${c.safeLabel}: passing runs — ${c.passCount}, latest status — ${statusLabel(c.lastStatus, 'en')} (${c.lastAgent}).`
-          : `- ${c.safeLabel}: успешных запусков — ${c.passCount}, последний статус — ${statusLabel(c.lastStatus, 'ru')} (${c.lastAgent}).`
+          ? `- ${c.safeLabel}: passing runs — ${c.passCount}, ${statusClause} (${c.lastAgent}).`
+          : `- ${c.safeLabel}: успешных запусков — ${c.passCount}, ${statusClause} (${c.lastAgent}).`
       );
     }
     for (const chk of passingCheckRows) {
@@ -1275,7 +1506,10 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
             : `; успех на другой ветке; ${confirmNote}`
           : `; ${confirmNote}`
         : '';
-      const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
+      const hasAmbiguity =
+        chk.successOnDifferentBranch ||
+        hasUnknownRecoveryBranch(chk) ||
+        hasCwdMismatch(chk);
       const fText = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
       lines.push(
         locale === 'en'
@@ -1433,7 +1667,13 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
           : 'недостаточно данных о ветке для сопоставления с прошлым успехом'
       );
     }
-    if (reasons.length > 0) {
+    if (reasons.length > 0 && hasCwdMismatch(c)) {
+      unconfirmedLines.push(
+        `- ${c.safeLabel}: ${reasons.join(', ')}. ${cwdMismatchSentence(c, locale)}`
+      );
+    } else if (hasCwdMismatch(c)) {
+      unconfirmedLines.push(`- ${c.safeLabel}: ${cwdMismatchSentence(c, locale)}`);
+    } else if (reasons.length > 0) {
       unconfirmedLines.push(`- ${c.safeLabel}: ${reasons.join(', ')}.`);
     }
   }
@@ -1444,6 +1684,10 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
   );
   if (extNotePrompt) {
     unconfirmedLines.push(`- ${extNotePrompt}`);
+  }
+  const hintNotePrompt = compoundHintsNote(bundle.compoundCheckHints, locale);
+  if (hintNotePrompt) {
+    unconfirmedLines.push(`- ${hintNotePrompt}`);
   }
   if (unconfirmedLines.length === 0 && (bundle.hasIncompleteData || bundle.hasTruncatedData)) {
     unconfirmedLines.push(
@@ -1468,6 +1712,13 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
   );
   const unknownBranchCases = bundle.cases.filter(
     (c) => !c.hasAmbiguousOrder && !c.successOnDifferentBranch && hasUnknownRecoveryBranch(c)
+  );
+  const cwdMismatchPromptCases = bundle.cases.filter(
+    (c) =>
+      !c.hasAmbiguousOrder &&
+      !c.successOnDifferentBranch &&
+      !hasUnknownRecoveryBranch(c) &&
+      hasCwdMismatch(c)
   );
   const stillFailingCases = problematicCases.filter(
     (c) => !c.hasAmbiguousOrder && !c.successOnDifferentBranch && !hasUnknownRecoveryBranch(c)
@@ -1503,6 +1754,16 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
         : `- Уточни целевую ветку и проверь, относится ли последующий успешный запуск к нужной ветке, затем при необходимости повтори только ${labels}.`
     );
   }
+  if (cwdMismatchPromptCases.length > 0) {
+    const labels = cwdMismatchPromptCases
+      .map((c) => (locale === 'ru' ? formatLabelAccusativeRu(c) : c.safeLabel))
+      .join(', ');
+    nextSteps.push(
+      locale === 'en'
+        ? `- Inspect the unlinked call record(s) with differing working directory and re-run ${labels} in the target directory if needed to confirm the outcome.`
+        : `- Проверь несопоставленные записи с другой рабочей папкой и при необходимости повтори ${labels} в целевой папке, чтобы подтвердить результат.`
+    );
+  }
   if (stillFailingCases.length > 0) {
     nextSteps.push(
       locale === 'en'
@@ -1518,6 +1779,7 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
     orderAmbiguousCases.length === 0 &&
     crossBranchCases.length === 0 &&
     unknownBranchCases.length === 0 &&
+    cwdMismatchPromptCases.length === 0 &&
     bundle.cases.length > 0
   ) {
     nextSteps.push(
@@ -1538,6 +1800,7 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       chk.lastStatus === 'ok' &&
       !chk.successOnDifferentBranch &&
       !hasUnknownRecoveryBranch(chk) &&
+      !hasCwdMismatch(chk) &&
       (chk.freshness === 'different_branch' ||
         chk.freshness === 'different_commit' ||
         chk.freshness === 'version_unknown' ||
@@ -1554,7 +1817,14 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
     );
   }
 
-  const hasIncompleteRunData = bundle.hasIncompleteData || bundle.hasTruncatedData;
+  const hasIncompleteRunData = bundle.cases.some(
+    (c) =>
+      c.unknownCount > 0 ||
+      c.canceledCount > 0 ||
+      c.hasEmptyError ||
+      c.hasTruncatedError ||
+      c.hasTooLargeError
+  );
   const hasMissingBranches = bundle.cases.some(
     (c) => hasUnknownRecoveryBranch(c) || hasUnknownRegressionBranch(c)
   );

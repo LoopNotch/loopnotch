@@ -17,6 +17,7 @@ interface ReviewActionCardProps {
   diagnostics: readonly FileDiagnostic[];
   externalFindings?: readonly ReviewFinding[];
   externalDispatchErrorCount?: number;
+  unconfirmedCwdMismatchCount?: number;
   isDemo: boolean;
   customLabels: Record<string, string>;
   locale: Locale;
@@ -42,6 +43,7 @@ export function ReviewActionCard({
   diagnostics,
   externalFindings = [],
   externalDispatchErrorCount = 0,
+  unconfirmedCwdMismatchCount = 0,
   isDemo,
   customLabels,
   locale,
@@ -99,15 +101,19 @@ export function ReviewActionCard({
   const isExternalOnly =
     action.kind === 'empty' &&
     (action.externalCandidateCount > 0 || externalFindings.length > 0);
+  const isCwdMismatchOnly =
+    action.kind === 'empty' && unconfirmedCwdMismatchCount > 0;
   const hasRecognizedNoCommands =
     action.kind === 'empty' &&
     action.externalCandidateCount === 0 &&
     externalFindings.length === 0 &&
+    unconfirmedCwdMismatchCount === 0 &&
     diagnostics.some((d) => d.status === 'no_commands');
   const isUnreadableOnly =
     action.kind === 'empty' &&
     action.externalCandidateCount === 0 &&
     externalFindings.length === 0 &&
+    unconfirmedCwdMismatchCount === 0 &&
     !hasRecognizedNoCommands &&
     diagnostics.length > 0;
 
@@ -130,6 +136,15 @@ export function ReviewActionCard({
     badgeTone = 'success';
     titleText = dict.reviewAction.cleanHeading;
     summaryText = dict.reviewAction.cleanBody;
+  } else if (isCwdMismatchOnly) {
+    badgeText = locale === 'en' ? 'Insufficient data' : 'Недостаточно данных';
+    badgeTone = 'warning';
+    titleText = isExternalOnly
+      ? dict.reviewAction.cwdMismatchMixedHeading
+      : dict.reviewAction.cwdMismatchOnlyHeading;
+    summaryText = isExternalOnly
+      ? dict.reviewAction.cwdMismatchMixedBody
+      : dict.reviewAction.cwdMismatchOnlyBody;
   } else if (isExternalOnly) {
     badgeText =
       hasDispatchErrors && !hasQueuedExternal
@@ -171,6 +186,7 @@ export function ReviewActionCard({
     !canJumpToGroup &&
     (action.externalCandidateCount > 0 ||
       externalFindings.length > 0 ||
+      isCwdMismatchOnly ||
       hasRecognizedNoCommands ||
       isUnreadableOnly);
 
@@ -211,6 +227,11 @@ export function ReviewActionCard({
           {hasQueuedExternal && (
             <span className="review-action-count is-warning">
               {dict.reviewAction.externalCountLabel}: {queuedExternalCount}
+            </span>
+          )}
+          {isCwdMismatchOnly && (
+            <span className="review-action-count is-warning">
+              {dict.reviewAction.cwdMismatchCountLabel}: {unconfirmedCwdMismatchCount}
             </span>
           )}
         </div>

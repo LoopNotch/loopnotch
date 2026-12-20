@@ -1,12 +1,19 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-import type { AnalysisReport, CommandGroup } from '../core/types';
+import { detectCompoundCheckHint } from '../core/compoundCheck';
+import type { AnalysisReport, CommandGroup, CompoundCheckHint } from '../core/types';
 import type { Locale } from '../i18n/index';
-import { toSafeCaseFact, toSafeCheckRow, toSafeVerifiedCheckFact } from './safeView';
+import {
+  toSafeCaseFact,
+  toSafeCheckRow,
+  toSafeCompoundCheckHintSummary,
+  toSafeVerifiedCheckFact,
+} from './safeView';
 import { resolveSelectedGroups } from './selection';
 import type {
   HandoffFactBundle,
   HandoffSelectionState,
   SafeCheckRow,
+  SafeCompoundCheckHintSummary,
   SafeVerifiedCheckFact,
 } from './types';
 
@@ -47,6 +54,8 @@ export function buildCaseFactBundle(
       recoveryBranchMissingSide: safeCase.recoveryBranchMissingSide,
       uncommittedCaveat: true,
       hasAmbiguousOrder: safeCase.hasAmbiguousOrder,
+      unlinkedCwdMismatchCount: safeCase.unlinkedCwdMismatchCount,
+      unlinkedCwdMismatchChronology: safeCase.unlinkedCwdMismatchChronology,
     });
   }
 
@@ -58,7 +67,37 @@ export function buildCaseFactBundle(
     safeCase.unknownCount > 0 ||
     safeCase.canceledCount > 0 ||
     safeCase.hasEmptyError ||
+    safeCase.unlinkedCwdMismatchCount > 0 ||
     hasTruncatedData;
+
+  let compoundCheckHints: SafeCompoundCheckHintSummary | null = null;
+  if (!group.isVerificationCheck && group.runs.length > 0) {
+    const candidate = detectCompoundCheckHint(group.cmd);
+    if (candidate) {
+      const hints: CompoundCheckHint[] = group.runs.map((run, runIndex) => ({
+        kind: candidate.kind,
+        projectId: group.projectId,
+        groupNumber: group.number,
+        runIndex,
+        status: run.status,
+        startedAt: run.startedAt,
+        completedAt: run.completedAt,
+        fileSlot: run.fileSlot,
+        callRef: run.callRef,
+        resultRef: run.resultRef,
+      }));
+      const customLabels = options?.customLabel
+        ? { [group.key]: options.customLabel }
+        : undefined;
+      const groupKeyByNumber = new Map<number, string>([[group.number, group.key]]);
+      compoundCheckHints = toSafeCompoundCheckHintSummary(
+        hints,
+        customLabels,
+        groupKeyByNumber,
+        locale
+      );
+    }
+  }
 
   return {
     level: 'case',
@@ -76,6 +115,7 @@ export function buildCaseFactBundle(
       0,
       Math.trunc(options?.externalDispatchErrorCount ?? 0)
     ),
+    compoundCheckHints,
     singleCase: safeCase,
   };
 }
@@ -109,6 +149,7 @@ export function buildReportFactBundle(
   const seenCheckKeys = new Set<string>();
   const checks: SafeCheckRow[] = [];
   const seenCheckRowKeys = new Set<string>();
+  const reportHints: CompoundCheckHint[] = [];
 
   for (const project of report.projects) {
     if (!projectIdSet.has(project.projectId)) continue;
@@ -130,7 +171,24 @@ export function buildReportFactBundle(
       seenCheckRowKeys.add(rowKey);
       checks.push(toSafeCheckRow(assessment, customLabels[assessment.groupKey], locale));
     }
+
+    for (const hint of project.compoundCheckHints ?? []) {
+      reportHints.push(hint);
+    }
   }
+
+  const groupKeyByNumber = new Map<number, string>();
+  for (const g of report.groups) {
+    if (projectIdSet.has(g.projectId)) {
+      groupKeyByNumber.set(g.number, g.key);
+    }
+  }
+  const compoundCheckHints = toSafeCompoundCheckHintSummary(
+    reportHints,
+    customLabels,
+    groupKeyByNumber,
+    locale
+  );
 
   const hasCrossBranchUnconfirmed =
     cases.some(
@@ -142,7 +200,11 @@ export function buildReportFactBundle(
   const hasIncompleteData =
     cases.some(
       (c) =>
-        c.hasAmbiguousOrder || c.unknownCount > 0 || c.canceledCount > 0 || c.hasEmptyError
+        c.hasAmbiguousOrder ||
+        c.unknownCount > 0 ||
+        c.canceledCount > 0 ||
+        c.hasEmptyError ||
+        c.unlinkedCwdMismatchCount > 0
     ) || hasTruncatedData;
 
   return {
@@ -162,6 +224,7 @@ export function buildReportFactBundle(
       0,
       Math.trunc(options?.externalDispatchErrorCount ?? 0)
     ),
+    compoundCheckHints,
     singleCase: cases.length === 1 ? cases[0]! : null,
   };
 }

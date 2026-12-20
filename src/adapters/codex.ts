@@ -16,6 +16,7 @@ import type {
   RunStatus,
   SessionIdSource,
   StatusReason,
+  UnconfirmedCwdMismatchCall,
 } from '../core/types';
 
 export const OBSERVED_EXTERNAL_RUN_TOOLS = new Set(['mcp__pilot__run']);
@@ -182,6 +183,8 @@ export interface AdapterStreamResult {
   experimental: boolean;
   events: RunEvent[];
   skippedCalls: number;
+  cwdMismatchCalls?: number;
+  cwdMismatchCandidates?: UnconfirmedCwdMismatchCall[];
   truncatedOutputs: number;
   externalCandidates?: ExternalRunCandidate[];
   recognizedRecords?: number;

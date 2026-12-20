@@ -1089,3 +1089,124 @@ describe('LoopNotch 0.5.0 r3 evidence integrity (recovery refs & exit code 0 hon
     expect(extEv.externalFindings[0]!.status).toBe('insufficient_data');
   });
 });
+
+describe('Claude Code Bash cwd mismatch review findings', () => {
+  const mkRaw = (cwd2: string, cmd = 'npm test') =>
+    [
+      JSON.stringify({
+        sessionId: 'demo',
+        type: 'assistant',
+        cwd: '/project',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'a', input: { command: cmd } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'demo',
+        type: 'user',
+        cwd: '/project',
+        timestamp: '2026-01-01T01:01:02.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'ok' }] },
+      }),
+      JSON.stringify({
+        sessionId: 'demo',
+        type: 'assistant',
+        cwd: '/project',
+        timestamp: '2026-01-01T01:01:03.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'b', input: { command: cmd } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'demo',
+        type: 'user',
+        cwd: cwd2,
+        timestamp: '2026-01-01T01:01:04.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'CANARY_ERR' }] },
+      }),
+    ].join('\n');
+
+  it('produces observed LN-R04 on control.jsonl and insufficient_data later_call_cwd_mismatch on mismatch.jsonl', () => {
+    const ctrl = parseLogContent(mkRaw('/project'), 1, 'control.jsonl');
+    const ctrlRep = analyze(ctrl.events, false, { cwdMismatchCalls: ctrl.cwdMismatchCandidates });
+    const ctrlEval = evaluateReviewFindings(ctrlRep);
+    const ctrlR04 = ctrlEval.findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(ctrlR04.status).toBe('observed');
+    expect(ctrlR04.reasonCode).toBe('latest_run_failed');
+    expect(ctrlR04.tier).toBe(10);
+
+    const mis = parseLogContent(mkRaw('/elsewhere'), 1, 'mismatch.jsonl');
+    const misRep = analyze(mis.events, false, { cwdMismatchCalls: mis.cwdMismatchCandidates });
+    const misEval = evaluateReviewFindings(misRep);
+    const misR04 = misEval.findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(misR04.status).toBe('insufficient_data');
+    expect(misR04.reasonCode).toBe('later_call_cwd_mismatch');
+    expect(misR04.tier).toBe(20);
+    expect(misR04.isOpen).toBe(true);
+    expect(misR04.evidenceRefs.map((r) => [r.kind, r.callRef, r.role])).toEqual([
+      ['run', 'Строка 1', 'pass'],
+      ['unlinked_call', 'Строка 3', 'unlinked_call'],
+    ]);
+
+    const top = selectTopNextAction(misEval, misRep);
+    expect(top.kind).toBe('open_finding');
+    expect(top.finding?.id).toBe(misR04.id);
+
+    const ruText = renderFindingText(misR04, 'ru');
+    const enText = renderFindingText(misR04, 'en');
+    expect(ruText.title).toContain('позже запрошена та же проверка');
+    expect(enText.title).toContain('same check requested later');
+    expect(JSON.stringify(misEval)).not.toContain('/project');
+    expect(JSON.stringify(misEval)).not.toContain('/elsewhere');
+    expect(JSON.stringify(misEval)).not.toContain('npm test');
+    expect(JSON.stringify(misEval)).not.toContain('CANARY_ERR');
+  });
+
+  it('uses command wording for non-verifiers, honest wording for ambiguous order, and never hides confirmed errors', () => {
+    const t = Date.parse('2026-01-01T01:01:00Z');
+    const nonVerify = analyze(
+      [makeEvent({ agent: 'Claude Code', sessionId: 'Claude Code/s1', cwd: '/p', cmd: 'echo hello', status: 'ok', ok: true, startedAt: t, completedAt: t + 1000 })],
+      false,
+      {
+        cwdMismatchCalls: [
+          { agent: 'Claude Code', sessionId: 'Claude Code/s1', callId: 'b', cwd: '/p', cmd: 'echo hello', startedAt: t + 2000, fileSlot: 1, callRef: 'Строка 3' },
+        ],
+      }
+    );
+    const nvR04 = evaluateReviewFindings(nonVerify).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(nvR04.tier).toBe(40);
+    expect(renderFindingText(nvR04, 'ru').title).not.toMatch(/проверк|тест/i);
+    expect(renderFindingText(nvR04, 'en').title).not.toMatch(/\bcheck\b|\btest\b/i);
+
+    const amb = analyze(
+      [makeEvent({ agent: 'Claude Code', sessionId: 'Claude Code/s1', cwd: '/p', cmd: 'npm test', status: 'ok', ok: true, startedAt: t, completedAt: t + 5000 })],
+      false,
+      {
+        cwdMismatchCalls: [
+          { agent: 'Claude Code', sessionId: 'Claude Code/s1', callId: 'b', cwd: '/p', cmd: 'npm test', startedAt: t + 2000, fileSlot: 1, callRef: 'Строка 3' },
+        ],
+      }
+    );
+    const ambR04 = evaluateReviewFindings(amb).findings.find((f) => f.ruleId === 'LN-R04-unconfirmed-outcome')!;
+    expect(ambR04.reasonCode).toBe('unlinked_cwd_mismatch_ambiguous_order');
+    expect(renderFindingText(ambR04, 'ru').title).toContain('порядок неясен');
+    expect(renderFindingText(ambR04, 'ru').title).not.toMatch(/позже/i);
+    expect(renderFindingText(ambR04, 'en').title).toContain('order ambiguous');
+    expect(renderFindingText(ambR04, 'en').title).not.toMatch(/\blater\b/i);
+
+    // Confirmed error (tier 10) always beats cwd mismatch (tier 20)
+    const errPlusMismatch = analyze(
+      [
+        makeEvent({ agent: 'Claude Code', sessionId: 'Claude Code/s1', callId: 'ok1', cwd: '/p', cmd: 'npm test', status: 'ok', ok: true, startedAt: t, completedAt: t + 1000 }),
+        makeEvent({ agent: 'Claude Code', sessionId: 'Claude Code/s1', callId: 'err1', cwd: '/p', cmd: 'npm run lint', status: 'error', ok: false, startedAt: t, completedAt: t + 1000 }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          { agent: 'Claude Code', sessionId: 'Claude Code/s1', callId: 'm2', cwd: '/p', cmd: 'npm test', startedAt: t + 2000, fileSlot: 1, callRef: 'Строка 5' },
+        ],
+      }
+    );
+    const emEval = evaluateReviewFindings(errPlusMismatch);
+    const top = selectTopNextAction(emEval, errPlusMismatch);
+    expect(top.finding?.status).toBe('observed');
+    expect(top.finding?.reasonCode).toBe('single_run_failed');
+  });
+});

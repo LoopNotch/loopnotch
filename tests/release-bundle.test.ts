@@ -240,6 +240,7 @@ describe('LoopNotch.html standalone release bundle', () => {
       'examples/02-claude.jsonl',
       'examples/03-opencode.json',
       'examples/04-antigravity.jsonl',
+      'examples/05-agent-checks.jsonl',
     ];
     for (const required of requiredEntries) {
       expect(entries, `Missing required release entry ${required}`).toContain(required);

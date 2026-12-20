@@ -1,12 +1,14 @@
 # <img src="https://loopnotch.github.io/brand/favicon.svg" width="36" height="36" alt="" align="absmiddle"> LoopNotch
 
-**The test passed. Was it on the branch that failed?**
+**The command exited with code 1. Did the test even run?**
 
 Compare shell commands across AI coding sessions, spot repeated failures and see which branch passed. Prepare a handoff for your next agent or add a ccusage report to decide which session to review first.
 
-[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) · [Release v0.5.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.5.0) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
+[Download LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.6.0/LoopNotch.html) · [Release v0.6.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.6.0) · [Website](https://loopnotch.github.io/) · [Русский](README.ru.md)
 
-**New in 0.5.0.** LoopNotch suggests one check to run first. Follow its evidence links to the recorded runs and see what is still unknown. A queue receipt for a Claude Code `mcp__pilot__run` request leaves the outcome unconfirmed.
+**New in 0.6.0.** In `cd ui && npm test`, the first step alone could have failed. LoopNotch separates possible checks from recorded test runs. If a Claude Code reply only matches a request in a different working directory, the earlier success stays visible and the new result remains unconfirmed.
+
+[Change two fields in the interactive demo](https://loopnotch.github.io/?lang=en#checks) or import the [fictional log](examples/05-agent-checks.jsonl) from the ZIP on its own. See why an earlier pass cannot settle a later request.
 
 **Branch tracking.** In `git switch -q main && pytest -q`, the test can fail after Git has already switched branches. LoopNotch clears the old branch and commit until the log records fresh evidence. A subsequent passing run stays visible and the original failure stays open.
 
@@ -37,7 +39,7 @@ Select **Import logs** (or open the compact **Where to find logs?** helper for d
 | OpenCode | Session JSON export (v1 / v2) | Yes | No (regular analysis unaffected) |
 | Antigravity · experimental | One transcript JSONL per session | Yes | No (regular analysis unaffected) |
 
-[Find your logs & `ccusage` format details](docs/formats.md) · [Try four synthetic logs](examples/)
+[Find your logs & `ccusage` format details](docs/formats.md) · [Five synthetic logs](examples/)
 
 **What counts as evidence?** A repeated command may be a deliberate retest. Branch and commit information comes only from the files you select. LoopNotch cannot see your current working tree or uncommitted changes outside those logs. A missing result stays unknown.
 
@@ -123,11 +125,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.5.0-bundle.zip` against `dist\SHA256SUMS.txt`.)*
+*(On macOS use `shasum -a 256 -c SHA256SUMS.txt`; on Windows compare `Get-FileHash dist\LoopNotch.html` and `Get-FileHash dist\LoopNotch-0.6.0-bundle.zip` against `dist\SHA256SUMS.txt`.)*
 
 Then verify the standalone artifact offline:
 
-1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.5.0-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
+1. Open `LoopNotch.html` (or unzip `dist/LoopNotch-0.6.0-bundle.zip` into a clean folder and open `LoopNotch.html`) via `file://` with network offline (or DevTools → Network → Offline).
 2. Confirm zero network requests in DevTools.
 3. Inspect the **Atlas** demo, switch to **Priority tutorial (fictional)**, toggle **Open-check sessions first**, remove the `ccusage` report to verify log-only recovery, and click **Clear** to verify full in-RAM reset.
 
@@ -135,4 +137,4 @@ Then verify the standalone artifact offline:
 
 ## License
 
-LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.5.0](https://github.com/LoopNotch/loopnotch/tree/v0.5.0). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).
+LoopNotch is licensed under the [Mozilla Public License 2.0](LICENSE). [Source for v0.6.0](https://github.com/LoopNotch/loopnotch/tree/v0.6.0). Preact is distributed under its [own MIT license](THIRD_PARTY_NOTICES.txt).

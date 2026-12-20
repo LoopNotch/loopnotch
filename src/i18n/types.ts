@@ -101,6 +101,15 @@ export interface Dictionary {
     branchUnknown: string;
     latestRunPrefix: string;
     sameBranchNoCommitAmbiguous: string;
+    priorRunPassBadge: string;
+    confirmedRunPassBadge: string;
+    cwdMismatchLaterBadge: string;
+    cwdMismatchLaterNote: string;
+    cwdMismatchLaterCommandNote: string;
+    cwdMismatchAmbiguousBadge: string;
+    cwdMismatchAmbiguousNote: string;
+    cwdMismatchAmbiguousCommandNote: string;
+    priorRunFreshnessPrefix: string;
     checksCountOne: string;
     checksCountFew: string;
     checksCountMany: string;
@@ -113,6 +122,20 @@ export interface Dictionary {
       agent: string;
       branch: string;
       title: string;
+    };
+    compoundHints: {
+      title: string;
+      explanation: string;
+      recordOne: string;
+      recordFew: string;
+      recordMany: string;
+      expand: string;
+      collapse: string;
+      expandAriaPrefix: string;
+      collapseAriaPrefix: string;
+      commandStatusPrefix: string;
+      canceledNote: string;
+      openRecordAriaPrefix: string;
     };
   };
   topBar: {
@@ -177,6 +200,8 @@ export interface Dictionary {
     verifiedCheckDifferentBranch: string;
     verifiedCheckDifferentCommit: string;
     verifiedCheckRelevanceUnconfirmed: string;
+    verifiedCheckCwdMismatchLater: string;
+    verifiedCheckCwdMismatchAmbiguous: string;
     verifiedCheckUnconfirmedNote: string;
     commandPrefix: string;
     startedPrefix: string;
@@ -186,6 +211,8 @@ export interface Dictionary {
     crossBranchMatchesLatestBanner: string;
     crossBranchSameBranchNoCommitBanner: string;
     unknownBranchUnconfirmedVerdict: string;
+    cwdMismatchPriorPassVerdict: string;
+    cwdMismatchAmbiguousVerdict: string;
     branchUnknown: string;
     unknownPassBranchBanner: string;
     unknownErrorBranchBanner: string;
@@ -323,6 +350,8 @@ export interface Dictionary {
     commandsLabel: string;
     badLinesLabel: string;
     skippedCallsLabel: string;
+    cwdMismatchPill: string;
+    cwdMismatchInSkippedLabel: string;
     truncatedOutputsLabel: string;
     externalUnconfirmedLabel: string;
     externalUnconfirmedPill: string;
@@ -336,6 +365,7 @@ export interface Dictionary {
     openCountLabel: string;
     externalCountLabel: string;
     externalDispatchErrorCountLabel: string;
+    cwdMismatchCountLabel: string;
     jumpToEvidence: string;
     inspectDiagnostics: string;
     ccusageTieBreakNote: string;
@@ -354,6 +384,14 @@ export interface Dictionary {
     externalMixedBody: string;
     noCommandsHeading: string;
     noCommandsBody: string;
+    cwdMismatchOnlyHeading: string;
+    cwdMismatchOnlyBody: string;
+    cwdMismatchMixedHeading: string;
+    cwdMismatchMixedBody: string;
+    cwdMismatchEmptyCardTitle: string;
+    cwdMismatchEmptyVisible: string;
+    cwdMismatchEmptyUnknown: string;
+    cwdMismatchEmptyCheck: string;
     unreadableHeading: string;
     unreadableBody: string;
   };
@@ -364,6 +402,7 @@ export interface Dictionary {
     checkLabel: string;
     evidenceLabel: string;
     jumpToRunPrefix: string;
+    unlinkedCallRefPrefix: string;
     backToCasePrefix: string;
     rulesToggleLabel: string;
     conditionLabel: string;

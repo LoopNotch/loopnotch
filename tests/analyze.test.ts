@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it } from 'vitest';
-import { parseLogContent } from '../src/adapters';
+import { parseBatch, parseLogContent } from '../src/adapters';
 import { isOpenVerificationGroup } from '../src/ccusage/index';
 import { analyze, isProvablyAfter, stripRawOutputsForUi } from '../src/core/analyze';
 import {
@@ -1456,5 +1456,303 @@ describe('analyze', () => {
     const parRep = analyze([parFail, parPass]);
     expect(parRep.groups[0]!.hasAmbiguousOrder).toBe(true);
     expect(parRep.groups[0]!.classification).toBe('ambiguous_order');
+  });
+});
+
+describe('Claude Code Bash cwd mismatch analysis & chronology', () => {
+  const mkClaude = (lines: object[]) => lines.map((l) => JSON.stringify(l)).join('\n');
+  const useObj = (sid: string, cwd: string, id: string, command: string, ts: string) => ({
+    sessionId: sid,
+    type: 'assistant',
+    cwd,
+    timestamp: ts,
+    message: { content: [{ type: 'tool_use', name: 'Bash', id, input: { command } }] },
+  });
+  const resObj = (sid: string, cwd: string, id: string, is_error: boolean, content: string, ts: string) => ({
+    sessionId: sid,
+    type: 'user',
+    cwd,
+    timestamp: ts,
+    message: { content: [{ type: 'tool_result', tool_use_id: id, is_error, content }] },
+  });
+
+  it('attaches after_latest unlinkedCwdMismatch on mismatch.jsonl and propagates to checks & verifiedCheck', () => {
+    const raw = mkClaude([
+      useObj('demo', '/project', 'a', 'npm test', '2026-01-01T01:01:01.000Z'),
+      resObj('demo', '/project', 'a', false, 'ok', '2026-01-01T01:01:02.000Z'),
+      useObj('demo', '/project', 'b', 'npm test', '2026-01-01T01:01:03.000Z'),
+      resObj('demo', '/elsewhere', 'b', true, 'error', '2026-01-01T01:01:04.000Z'),
+    ]);
+    const parsed = parseLogContent(raw, 1, 'mismatch.jsonl');
+    const report = analyze(parsed.events, false, { cwdMismatchCalls: parsed.cwdMismatchCandidates });
+    const stripped = stripRawOutputsForUi(report);
+
+    expect(stripped.totalRuns).toBe(1);
+    expect(stripped.unconfirmedCwdMismatchCount).toBe(1);
+    expect(stripped.unconfirmedCwdMismatchRefs).toEqual([
+      { fileSlot: 1, callRef: 'Строка 3', startedAt: Date.parse('2026-01-01T01:01:03.000Z') },
+    ]);
+    const g = stripped.groups[0]!;
+    expect(g.unlinkedCwdMismatch).toEqual({
+      count: 1,
+      chronology: 'after_latest',
+      refs: [
+        {
+          fileSlot: 1,
+          callRef: 'Строка 3',
+          startedAt: Date.parse('2026-01-01T01:01:03.000Z'),
+          chronology: 'after_latest',
+        },
+      ],
+    });
+    expect(stripped.projects[0]!.checks[0]!.unlinkedCwdMismatch).toEqual(g.unlinkedCwdMismatch);
+    expect(stripped.projects[0]!.lastVerifiedCheck?.unlinkedCwdMismatch).toEqual(g.unlinkedCwdMismatch);
+    expect(isOpenVerificationGroup(g)).toBe(true);
+  });
+
+  it('orders checks severity: needs_attention < cwd_mismatch < clean version_unknown', () => {
+    const t0 = Date.parse('2026-01-01T01:01:00Z');
+    const errEv = makeEvent({ callId: 'e1', cmd: 'npm run lint', cwd: '/p', status: 'error', ok: false, startedAt: t0, completedAt: t0 + 1000 });
+    const cleanEv = makeEvent({ callId: 'c1', cmd: 'npm run build', cwd: '/p', status: 'ok', ok: true, startedAt: t0 + 5000, completedAt: t0 + 6000 });
+    const passWithMismatchEv = makeEvent({ callId: 'm1', cmd: 'npm test', cwd: '/p', status: 'ok', ok: true, startedAt: t0, completedAt: t0 + 1000 });
+    const rep = analyze([cleanEv, passWithMismatchEv, errEv], false, {
+      cwdMismatchCalls: [
+        {
+          agent: 'Claude Code',
+          sessionId: 'sess-1',
+          callId: 'm2',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t0 + 2000,
+          fileSlot: 1,
+          callRef: 'Строка 3',
+          callOrder: 3,
+        },
+      ],
+    });
+    expect(rep.projects[0]!.checks.map((c) => c.cmd)).toEqual([
+      'npm run lint',
+      'npm test',
+      'npm run build',
+    ]);
+  });
+
+  it('distinguishes after_latest, ambiguous, and superseded before_latest chronology', () => {
+    const t = Date.parse('2026-01-01T01:01:00Z');
+    // Same-timestamp same-session sequential resultOrder < callOrder -> after_latest
+    const seqRep = analyze(
+      [
+        makeEvent({
+          agent: 'Claude Code',
+          sessionId: 'Claude Code/s1',
+          fileHash: 'h1',
+          callId: 'a',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t,
+          completedAt: t,
+          callOrder: 1,
+          resultOrder: 2,
+        }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          {
+            agent: 'Claude Code',
+            sessionId: 'Claude Code/s1',
+            fileHash: 'h1',
+            callId: 'b',
+            cwd: '/p',
+            cmd: 'npm test',
+            startedAt: t,
+            fileSlot: 1,
+            callRef: 'Строка 3',
+            callOrder: 3,
+          },
+        ],
+      }
+    );
+    expect(seqRep.groups[0]!.unlinkedCwdMismatch?.chronology).toBe('after_latest');
+
+    // Equal timestamp across different sessions -> ambiguous
+    const crossEqRep = analyze(
+      [
+        makeEvent({
+          agent: 'Claude Code',
+          sessionId: 'Claude Code/s1',
+          fileHash: 'h1',
+          callId: 'a',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t,
+          completedAt: t,
+        }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          {
+            agent: 'Claude Code',
+            sessionId: 'Claude Code/s2',
+            fileHash: 'h2',
+            callId: 'b',
+            cwd: '/p',
+            cmd: 'npm test',
+            startedAt: t,
+            fileSlot: 2,
+            callRef: 'Строка 1',
+          },
+        ],
+      }
+    );
+    expect(crossEqRep.groups[0]!.unlinkedCwdMismatch?.chronology).toBe('ambiguous');
+
+    // Overlapping [startedAt..completedAt] -> ambiguous
+    const overlapRep = analyze(
+      [
+        makeEvent({
+          agent: 'Claude Code',
+          sessionId: 'Claude Code/s1',
+          callId: 'a',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t,
+          completedAt: t + 5000,
+        }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          {
+            agent: 'Claude Code',
+            sessionId: 'Claude Code/s1',
+            callId: 'b',
+            cwd: '/p',
+            cmd: 'npm test',
+            startedAt: t + 2000,
+            fileSlot: 1,
+            callRef: 'Строка 3',
+          },
+        ],
+      }
+    );
+    expect(overlapRep.groups[0]!.unlinkedCwdMismatch?.chronology).toBe('ambiguous');
+
+    // Missing completedAt without line-order proof -> ambiguous
+    const noCompRep = analyze(
+      [
+        makeEvent({
+          agent: 'Claude Code',
+          sessionId: 'Claude Code/s1',
+          fileHash: 'h1',
+          callId: 'a',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t,
+          completedAt: null,
+        }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          {
+            agent: 'Claude Code',
+            sessionId: 'Claude Code/s2',
+            fileHash: 'h2',
+            callId: 'b',
+            cwd: '/p',
+            cmd: 'npm test',
+            startedAt: t + 1000,
+            fileSlot: 2,
+            callRef: 'Строка 1',
+          },
+        ],
+      }
+    );
+    expect(noCompRep.groups[0]!.unlinkedCwdMismatch?.chronology).toBe('ambiguous');
+
+    // Strictly earlier mismatch superseded by later confirmed pass -> null
+    const earlierRep = analyze(
+      [
+        makeEvent({
+          agent: 'Claude Code',
+          sessionId: 'Claude Code/s1',
+          callId: 'a',
+          cwd: '/p',
+          cmd: 'npm test',
+          startedAt: t + 5000,
+          completedAt: t + 6000,
+        }),
+      ],
+      false,
+      {
+        cwdMismatchCalls: [
+          {
+            agent: 'Claude Code',
+            sessionId: 'Claude Code/s1',
+            callId: 'old',
+            cwd: '/p',
+            cmd: 'npm test',
+            startedAt: t,
+            fileSlot: 1,
+            callRef: 'Строка 1',
+          },
+        ],
+      }
+    );
+    expect(earlierRep.groups[0]!.unlinkedCwdMismatch).toBeNull();
+  });
+
+  it('isolates scope/command, deduplicates duplicates, suppresses confirmed call, and leaks zero canaries', () => {
+    const canaries = ['CANARY_DIR_X', 'CANARY_CMD_Y', 'CANARY_SID_Z', 'CANARY_OUT_W', 'CANARY_FILE_Q'] as const;
+    const raw = mkClaude([
+      useObj(canaries[2], `/repo/${canaries[0]}`, 'a', `pytest --tag=${canaries[1]}`, '2026-01-01T01:01:01Z'),
+      resObj(canaries[2], `/repo/${canaries[0]}`, 'a', false, canaries[3], '2026-01-01T01:01:02Z'),
+      useObj(canaries[2], `/repo/${canaries[0]}`, 'b', `pytest --tag=${canaries[1]}`, '2026-01-01T01:01:03Z'),
+      resObj(canaries[2], '/other/secret', 'b', true, 'secret-err', '2026-01-01T01:01:04Z'),
+      // Unrelated command in same dir & same command in other dir
+      useObj('s2', `/repo/${canaries[0]}`, 'u1', 'npm run lint', '2026-01-01T01:01:05Z'),
+      resObj('s2', `/repo/${canaries[0]}`, 'u1', false, 'ok', '2026-01-01T01:01:06Z'),
+      useObj('s3', '/unrelated/proj', 'u2', `pytest --tag=${canaries[1]}`, '2026-01-01T01:01:05Z'),
+      resObj('s3', '/unrelated/proj', 'u2', false, 'ok', '2026-01-01T01:01:06Z'),
+    ]);
+    // Duplicate file in batch -> still count 1
+    const dupBatch = parseBatch([
+      { name: `${canaries[4]}-1.jsonl`, size: raw.length, text: raw },
+      { name: `${canaries[4]}-2.jsonl`, size: raw.length, text: raw },
+    ]);
+    const rep = analyze(dupBatch.events, false, { cwdMismatchCalls: dupBatch.cwdMismatchCandidates });
+    expect(rep.unconfirmedCwdMismatchCount).toBe(1);
+    const affected = rep.groups.find((g) => g.scope === `/repo/${canaries[0]}` && g.cmd.startsWith('pytest'))!;
+    const otherCmd = rep.groups.find((g) => g.cmd === 'npm run lint')!;
+    const otherProj = rep.groups.find((g) => g.scope === '/unrelated/proj')!;
+    expect(affected.unlinkedCwdMismatch?.count).toBe(1);
+    expect(otherCmd.unlinkedCwdMismatch).toBeNull();
+    expect(otherProj.unlinkedCwdMismatch).toBeNull();
+
+    // Confirmed copy of call 'b' in file 2 suppresses mismatch
+    const rawConfirmedB = mkClaude([
+      useObj(canaries[2], `/repo/${canaries[0]}`, 'b', `pytest --tag=${canaries[1]}`, '2026-01-01T01:01:03Z'),
+      resObj(canaries[2], `/repo/${canaries[0]}`, 'b', false, 'ok', '2026-01-01T01:01:04Z'),
+    ]);
+    const resolvedBatch = parseBatch([
+      { name: 'f1.jsonl', size: raw.length, text: raw },
+      { name: 'f2.jsonl', size: rawConfirmedB.length, text: rawConfirmedB },
+    ]);
+    const resolvedRep = analyze(resolvedBatch.events, false, {
+      cwdMismatchCalls: resolvedBatch.cwdMismatchCandidates,
+    });
+    expect(resolvedRep.unconfirmedCwdMismatchCount).toBe(0);
+    expect(resolvedRep.groups.every((g) => g.unlinkedCwdMismatch === null)).toBe(true);
+
+    // Privacy check on safe refs & GroupCwdMismatchInfo
+    const safeJson = JSON.stringify({
+      refs: rep.unconfirmedCwdMismatchRefs,
+      info: affected.unlinkedCwdMismatch,
+    });
+    for (const c of canaries) {
+      expect(safeJson).not.toContain(c);
+    }
   });
 });

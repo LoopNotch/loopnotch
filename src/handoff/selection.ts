@@ -8,7 +8,8 @@ function needsAttentionByDefault(group: CommandGroup): boolean {
     group.classification === 'cross_branch_unconfirmed' ||
     (group.recoveryBranchComparison === 'unknown' &&
       (group.recoveryBranchMissingSide === 'pass' ||
-        group.recoveryBranchMissingSide === 'error'))
+        group.recoveryBranchMissingSide === 'error')) ||
+    Boolean(group.unlinkedCwdMismatch && group.unlinkedCwdMismatch.count > 0)
   );
 }
 

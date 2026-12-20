@@ -131,6 +131,10 @@ pre,
   white-space: nowrap;
 }
 
+.status-badge svg {
+  flex-shrink: 0;
+}
+
 .status-badge.is-compact {
   padding: 2px 7px;
   font-size: 11.5px;
@@ -2225,8 +2229,11 @@ details[open] > summary > svg:last-child {
 
 .checks-cell-status {
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .checks-cell-freshness {
@@ -2249,6 +2256,155 @@ details[open] > summary > svg:last-child {
   color: var(--ink-secondary);
   background: var(--bg-canvas);
   border-top: 1px solid var(--border);
+}
+
+/* Compound-command check hints (collapsed by default, calm neutral tone) */
+.compound-hints-section {
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.checks-overview.is-hints-only .compound-hints-section {
+  border-top: 0;
+}
+
+.compound-hints-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 18px;
+  border: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.compound-hints-toggle:hover {
+  background: var(--bg-elevated);
+}
+
+.compound-hints-toggle:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: -2px;
+}
+
+.compound-hints-toggle-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.compound-hints-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.compound-hints-toggle-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.compound-hints-panel {
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.compound-hints-note {
+  margin: 0;
+  padding: 9px 18px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.compound-hints-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.compound-hints-item + .compound-hints-item {
+  border-top: 1px solid var(--border);
+}
+
+.compound-hint-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 18px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.compound-hint-btn:hover {
+  background: var(--accent-tint);
+}
+
+.compound-hint-btn:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: -2px;
+}
+
+.compound-hint-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.compound-hint-command {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.compound-hint-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.compound-hint-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compound-hint-canceled-note {
+  font-size: 11.5px;
+  color: var(--neutral-fg);
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 /* CaseDetail banners & multi-cluster blocks */
@@ -2406,6 +2562,26 @@ details[open] > summary > svg:last-child {
   .checks-overview-head,
   .checks-caveat {
     padding-inline: 14px;
+  }
+  .compound-hints-toggle,
+  .compound-hints-note,
+  .compound-hint-btn {
+    padding-inline: 14px;
+  }
+  .compound-hints-toggle {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .compound-hint-btn {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .compound-hint-status {
+    align-items: flex-start;
+  }
+  .compound-hint-canceled-note {
+    text-align: left;
   }
   .run-time-end {
     display: none;
@@ -3656,6 +3832,15 @@ a.pro-mailto-link {
   gap: 4px;
   flex: 1;
   min-width: 0;
+}
+
+.checks-mismatch-note {
+  display: block;
+  margin-top: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--warning-fg);
+  max-width: 240px;
 }
 
 @media (max-width: 780px) {

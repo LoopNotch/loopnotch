@@ -4,9 +4,12 @@ import {
   formatTokenCount,
   type CcusageMatchSummary,
 } from '../../ccusage/index';
-import type { ProjectSummary } from '../../core/types';
+import type { CompoundCheckHint, ProjectSummary } from '../../core/types';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
+  formatCompoundHintStatus,
+  formatHintTime,
+  formatLogRef,
   getCaseSafeTitle,
   getFreshnessTone,
   getStatusTone,
@@ -20,34 +23,56 @@ interface ChecksOverviewProps {
   project: ProjectSummary | null;
   ccusageSummary: CcusageMatchSummary | null;
   selectedKey: string | null;
+  selectedGroupNumber?: number | null;
   isDemo: boolean;
   customLabels: Record<string, string>;
   resetNonce: number;
   locale: Locale;
   dict: Dictionary;
   onSelectCase: (groupKey: string) => void;
+  onSelectCompoundHint?: (hint: CompoundCheckHint) => void;
 }
 
 export function ChecksOverview({
   project,
   ccusageSummary,
   selectedKey,
+  selectedGroupNumber: _selectedGroupNumber,
   isDemo,
   customLabels,
   resetNonce,
   locale,
   dict,
   onSelectCase,
+  onSelectCompoundHint,
 }: ChecksOverviewProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [compoundExpanded, setCompoundExpanded] = useState(false);
 
   useEffect(() => {
     setIsCollapsed(false);
   }, [resetNonce]);
 
-  if (!project || project.checks.length === 0) {
+  useEffect(() => {
+    setCompoundExpanded(false);
+  }, [resetNonce, project?.projectId]);
+
+  const compoundHints = project?.compoundCheckHints ?? [];
+
+  if (!project || (project.checks.length === 0 && compoundHints.length === 0)) {
     return null;
   }
+
+  const hasStrictChecks = project.checks.length > 0;
+  const hintsOnly = !hasStrictChecks && compoundHints.length > 0;
+  const ch = dict.freshness.compoundHints;
+  const compoundCountLabel = quantity(
+    compoundHints.length,
+    locale,
+    ch.recordOne,
+    ch.recordFew,
+    ch.recordMany
+  );
 
   const latestVersion = [
     project.latestGitBranch,
@@ -71,10 +96,12 @@ export function ChecksOverview({
 
   return (
     <section
-      className={`checks-overview${isCollapsed ? ' is-collapsed' : ''}`}
-      aria-label={dict.freshness.sectionTitle}
+      className={`checks-overview${isCollapsed ? ' is-collapsed' : ''}${hintsOnly ? ' is-hints-only' : ''}`}
+      aria-label={hintsOnly ? ch.title : dict.freshness.sectionTitle}
     >
-      <div className="checks-overview-head">
+      {hasStrictChecks && (
+        <>
+          <div className="checks-overview-head">
         <div className="checks-overview-title-block">
           <h2>{dict.freshness.sectionTitle}</h2>
           <p className="checks-overview-subtitle">{dict.freshness.subtitle}</p>
@@ -137,27 +164,37 @@ export function ChecksOverview({
                       dict
                     );
                 const isAmbiguousOrder = Boolean(check.hasAmbiguousOrder);
-                const statusTone = isAmbiguousOrder
-                  ? 'warning'
-                  : getStatusTone(check.lastStatus);
+                const cwdMismatch = check.unlinkedCwdMismatch ?? null;
+                const hasCwdMismatch =
+                  !isAmbiguousOrder &&
+                  check.lastStatus === 'ok' &&
+                  Boolean(cwdMismatch && cwdMismatch.count > 0);
+                const statusTone =
+                  isAmbiguousOrder || hasCwdMismatch
+                    ? 'warning'
+                    : getStatusTone(check.lastStatus);
                 const hasUnknownBranch = isUnconfirmedRecoveryBranch(check);
                 const hasBranchAmbiguity =
                   check.successOnDifferentBranch ||
                   hasUnknownBranch ||
                   isAmbiguousOrder;
                 const qualifyFreshness =
-                  hasBranchAmbiguity &&
+                  (hasBranchAmbiguity || hasCwdMismatch) &&
                   (check.freshness === 'matches_known_version' ||
                     check.freshness === 'same_branch_commit_unknown');
                 const freshnessTone = qualifyFreshness
                   ? 'neutral'
                   : getFreshnessTone(check.freshness);
                 const freshnessText =
-                  hasBranchAmbiguity && check.freshness === 'matches_known_version'
-                    ? `${dict.freshness.latestRunPrefix} ${dict.freshness.labels[check.freshness]}`
-                    : hasBranchAmbiguity && check.freshness === 'same_branch_commit_unknown'
-                      ? dict.freshness.sameBranchNoCommitAmbiguous
-                      : dict.freshness.labels[check.freshness];
+                  hasCwdMismatch &&
+                  (check.freshness === 'matches_known_version' ||
+                    check.freshness === 'same_branch_commit_unknown')
+                    ? `${dict.freshness.priorRunFreshnessPrefix} ${dict.freshness.labels[check.freshness]}`
+                    : hasBranchAmbiguity && check.freshness === 'matches_known_version'
+                      ? `${dict.freshness.latestRunPrefix} ${dict.freshness.labels[check.freshness]}`
+                      : hasBranchAmbiguity && check.freshness === 'same_branch_commit_unknown'
+                        ? dict.freshness.sameBranchNoCommitAmbiguous
+                        : dict.freshness.labels[check.freshness];
                 const freshnessDesc =
                   dict.freshness.descriptions[check.freshness];
                 const branchInfo = isDemo
@@ -229,6 +266,15 @@ export function ChecksOverview({
                             <WarningIcon size={12} />
                             <span>{dict.classifications.ambiguous_order}</span>
                           </>
+                        ) : hasCwdMismatch && cwdMismatch ? (
+                          <>
+                            <WarningIcon size={12} />
+                            <span>
+                              {cwdMismatch.chronology === 'after_latest'
+                                ? dict.freshness.priorRunPassBadge
+                                : dict.freshness.confirmedRunPassBadge}
+                            </span>
+                          </>
                         ) : (
                           <>
                             <StatusIcon status={check.lastStatus} size={12} />
@@ -236,6 +282,13 @@ export function ChecksOverview({
                           </>
                         )}
                       </span>
+                      {hasCwdMismatch && cwdMismatch && (
+                        <span className="checks-mismatch-note">
+                          {cwdMismatch.chronology === 'after_latest'
+                            ? dict.freshness.cwdMismatchLaterNote
+                            : dict.freshness.cwdMismatchAmbiguousNote}
+                        </span>
+                      )}
                     </td>
 
                     <td className="checks-cell-freshness">
@@ -249,6 +302,23 @@ export function ChecksOverview({
                         ) : null}
                         <span>{freshnessText}</span>
                       </span>
+                      {hasCwdMismatch && cwdMismatch && (
+                        <span
+                          className="status-badge is-compact tone-warning"
+                          title={
+                            cwdMismatch.chronology === 'after_latest'
+                              ? dict.freshness.cwdMismatchLaterNote
+                              : dict.freshness.cwdMismatchAmbiguousNote
+                          }
+                        >
+                          <WarningIcon size={12} />
+                          <span>
+                            {cwdMismatch.chronology === 'after_latest'
+                              ? dict.freshness.cwdMismatchLaterBadge
+                              : dict.freshness.cwdMismatchAmbiguousBadge}
+                          </span>
+                        </span>
+                      )}
                       {check.successOnDifferentBranch && (
                         <span
                           className="status-badge is-compact tone-warning"
@@ -288,6 +358,86 @@ export function ChecksOverview({
           </table>
 
           <p className="checks-caveat">{dict.freshness.uncommittedCaveat}</p>
+        </div>
+      )}
+        </>
+      )}
+
+      {compoundHints.length > 0 && (
+        <div className="compound-hints-section">
+          <button
+            type="button"
+            className="compound-hints-toggle"
+            aria-expanded={compoundExpanded}
+            aria-controls="compound-check-hints-panel"
+            aria-label={`${compoundExpanded ? ch.collapseAriaPrefix : ch.expandAriaPrefix} (${compoundCountLabel})`}
+            onClick={() => setCompoundExpanded((v) => !v)}
+          >
+            <span className="compound-hints-toggle-main">
+              <span className="compound-hints-title">{ch.title}</span>
+              <span className="checks-count-pill">{compoundCountLabel}</span>
+            </span>
+            <span className="compound-hints-toggle-actions">
+              <span>{compoundExpanded ? ch.collapse : ch.expand}</span>
+              <span
+                className={`checks-toggle-chevron${compoundExpanded ? ' is-expanded' : ''}`}
+              >
+                <Mark name="next" size={14} />
+              </span>
+            </span>
+          </button>
+
+          {compoundExpanded && (
+            <div id="compound-check-hints-panel" className="compound-hints-panel">
+              <p className="compound-hints-note">{ch.explanation}</p>
+              <ul className="compound-hints-list">
+                {compoundHints.map((hint) => {
+                  const commandLabel = `${dict.units.commandPrefix} ${hint.groupNumber}`;
+                  const locator = `${dict.caseDetail.filePrefix} ${hint.fileSlot} · ${formatLogRef(hint.callRef, locale)}`;
+                  const timeLabel = formatHintTime(hint.startedAt, locale, dict);
+                  const statusLabel = formatCompoundHintStatus(hint.status, dict);
+                  const canceledNote =
+                    hint.status === 'canceled' ? ch.canceledNote : null;
+                  const ariaLabel = canceledNote
+                    ? `${ch.openRecordAriaPrefix}: ${commandLabel}, ${locator}, ${timeLabel}, ${statusLabel}, ${canceledNote}`
+                    : `${ch.openRecordAriaPrefix}: ${commandLabel}, ${locator}, ${timeLabel}, ${statusLabel}`;
+
+                  return (
+                    <li
+                      key={`${hint.projectId}-${hint.groupNumber}-${hint.runIndex}-${hint.fileSlot}-${hint.callRef}`}
+                      className="compound-hints-item"
+                    >
+                      <button
+                        type="button"
+                        className="compound-hint-btn"
+                        aria-label={ariaLabel}
+                        onClick={() => onSelectCompoundHint?.(hint)}
+                      >
+                        <span className="compound-hint-main">
+                          <span className="compound-hint-command">{commandLabel}</span>
+                          <span className="compound-hint-meta">
+                            <span>{locator}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{timeLabel}</span>
+                          </span>
+                        </span>
+                        <span className="compound-hint-status">
+                          <span className="status-badge is-compact tone-neutral">
+                            {statusLabel}
+                          </span>
+                          {canceledNote && (
+                            <span className="compound-hint-canceled-note">
+                              {canceledNote}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -24,7 +24,7 @@ export type FindingStatus = 'observed' | 'not_found' | 'insufficient_data';
 export type FindingPriorityTier = 10 | 20 | 30 | 35 | 40 | 50 | 60;
 
 export interface FindingEvidenceRef {
-  kind: 'run' | 'external_candidate';
+  kind: 'run' | 'external_candidate' | 'unlinked_call';
   groupNumber: number | null;
   runIndex: number | null;
   fileSlot: number;
@@ -36,7 +36,8 @@ export interface FindingEvidenceRef {
     | 'unconfirmed_run'
     | 'canceled_run'
     | 'commit_reference'
-    | 'external_request';
+    | 'external_request'
+    | 'unlinked_call';
   startedAt: number;
 }
 
@@ -56,6 +57,8 @@ export interface ReviewFindingMetrics {
   dispatchErrorCount?: number;
   unpairedCount?: number;
   noResultCount?: number;
+  unlinkedCwdMismatchCount?: number;
+  isVerificationCheck?: boolean;
 }
 
 export interface ReviewFinding {
@@ -411,6 +414,7 @@ const EVIDENCE_ROLE_ORDER: Record<FindingEvidenceRef['role'], number> = {
   pass: 3,
   commit_reference: 4,
   external_request: 5,
+  unlinked_call: 6,
 };
 
 function statusToEvidenceRole(status: RunEvent['status']): FindingEvidenceRef['role'] {
@@ -1135,6 +1139,44 @@ export function evaluateReviewFindings(
           evidenceRefs: [makeRunRef(group.number, lastRunIndex, lastRun, 'canceled_run')],
         })
       );
+    } else if (group.unlinkedCwdMismatch && group.unlinkedCwdMismatch.count > 0) {
+      const mismatch = group.unlinkedCwdMismatch;
+      const refs: FindingEvidenceRef[] = [
+        makeRunRef(group.number, lastRunIndex, lastRun, 'pass'),
+        ...mismatch.refs.map((u) => ({
+          kind: 'unlinked_call' as const,
+          groupNumber: group.number,
+          runIndex: null,
+          fileSlot: u.fileSlot,
+          callRef: u.callRef,
+          resultRef: null,
+          role: 'unlinked_call' as const,
+          startedAt: u.startedAt,
+        })),
+      ];
+      addGroupFinding(
+        makeFinding({
+          ruleId: 'LN-R04-unconfirmed-outcome',
+          caseId,
+          projectId: group.projectId,
+          groupNumber: group.number,
+          status: 'insufficient_data',
+          tier: group.isVerificationCheck ? 20 : 40,
+          isOpen: true,
+          conditionCode: 'latest_outcome_not_confirmed_pass',
+          reasonCode:
+            mismatch.chronology === 'after_latest'
+              ? 'later_call_cwd_mismatch'
+              : 'unlinked_cwd_mismatch_ambiguous_order',
+          missingDataCode: 'incompatible_result_cwd',
+          nextActionCode: 'inspect_unlinked_call_and_rerun',
+          evidenceRefs: refs,
+          metrics: {
+            unlinkedCwdMismatchCount: mismatch.count,
+            isVerificationCheck: group.isVerificationCheck,
+          },
+        })
+      );
     } else {
       addGroupFinding(
         makeFinding({
@@ -1759,6 +1801,48 @@ export function renderFindingText(
             missingDataNote: null,
           };
         }
+        if (finding.reasonCode === 'later_call_cwd_mismatch') {
+          const isCheck = m.isVerificationCheck === true;
+          const noun = isCheck ? 'check' : 'command';
+          const count = m.unlinkedCwdMismatchCount ?? 1;
+          return {
+            statusLabel,
+            title:
+              count > 1
+                ? `${label}: ${count} later ${noun} calls unlinked (different working directory)`
+                : `${label}: same ${noun} requested later, result cannot be linked to this directory`,
+            condition,
+            whatIsVisible:
+              count > 1
+                ? `Only the previous passing run is confirmed for this directory. Later ${count} request(s) for the same ${noun} only matched response(s) recorded under a different working directory and are not counted as confirmed runs.`
+                : `Only the previous passing run is confirmed for this directory. A later request for the same ${noun} only matched a response recorded under a different working directory and is not counted as a confirmed run.`,
+            whatIsUnknown:
+              `Whether the later ${noun} call succeeded, failed, or applies to this directory — the unlinked response is not attributed here.`,
+            whatToCheck: `Inspect the unlinked call record(s) in the source log and re-run ${label} in the target directory if needed (future check, not yet run).`,
+            missingDataNote:
+              'Needs a tool result recorded under a compatible working directory for the later call.',
+          };
+        }
+        if (finding.reasonCode === 'unlinked_cwd_mismatch_ambiguous_order') {
+          const isCheck = m.isVerificationCheck === true;
+          const noun = isCheck ? 'check' : 'command';
+          const count = m.unlinkedCwdMismatchCount ?? 1;
+          return {
+            statusLabel,
+            title:
+              count > 1
+                ? `${label}: ${count} unlinked ${noun} calls with differing working directory (order ambiguous)`
+                : `${label}: unlinked ${noun} call with differing working directory (order ambiguous)`,
+            condition,
+            whatIsVisible:
+              `A confirmed passing run was recorded in this directory, and ${count} request(s) for the same ${noun} only matched response(s) under a different working directory. Timestamps/order are ambiguous, so it cannot be established which call occurred later.`,
+            whatIsUnknown:
+              `Which call ran later and whether the unlinked ${noun} call succeeded, failed, or applies to this directory.`,
+            whatToCheck: `Inspect the source log records and re-run ${label} in the target directory if needed to confirm the current outcome (future check, not yet run).`,
+            missingDataNote:
+              'Needs compatible working directory metadata and unambiguous order between records.',
+          };
+        }
         if (finding.reasonCode === 'latest_run_passed_exit_zero') {
           return {
             statusLabel,
@@ -1815,6 +1899,8 @@ export function renderFindingText(
     }
   }
 
+  // Inflect only the generated prefix. Keep user labels and literal commands intact.
+  const objectLabel = label.replace(/^Команда (\d+)(?= · |$)/u, 'команду $1');
   // Russian locale
   switch (finding.ruleId) {
     case 'LN-R01-branch-verification': {
@@ -1828,7 +1914,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: `Для ${count} ${pluralRu(count, 'ветки', 'веток', 'веток')} с ошибками нет последующего успешного запуска на тех же ветках.`,
           whatIsUnknown: 'Подтверждено ли исправление на каждой ветке с ошибкой и в текущей рабочей копии.',
-          whatToCheck: `Уточните целевую ветку и при необходимости повторите ${label} на каждой неподтверждённой ветке (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Уточните целевую ветку и при необходимости повторите ${objectLabel} на каждой неподтверждённой ветке (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -1839,7 +1925,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'После ошибки успешный запуск выполнен на другой ветке Git.',
           whatIsUnknown: 'Проходит ли проверка на ветке с ошибкой и нет ли незафиксированных правок.',
-          whatToCheck: `Проверьте целевую ветку и повторите ${label} на ветке с ошибкой (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Проверьте целевую ветку и повторите ${objectLabel} на ветке с ошибкой (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -1850,7 +1936,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'Ошибка зафиксирована на известной ветке, а последующий успех — без данных о ветке.',
           whatIsUnknown: 'На какой ветке прошёл успешный запуск: совпадение или различие веток доказать нельзя.',
-          whatToCheck: `Уточните ветку успешного запуска или повторите ${label} на целевой ветке (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Уточните ветку успешного запуска или повторите ${objectLabel} на целевой ветке (будущая проверка, ещё не выполнена).`,
           missingDataNote: 'Нужна свежая запись ветки Git для успешного запуска.',
         };
       }
@@ -1861,7 +1947,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'Более ранняя ошибка не содержит данных о ветке; поздний запуск прошёл на известной ветке.',
           whatIsUnknown: 'Относятся ли оба запуска к одной ветке.',
-          whatToCheck: `Уточните ветку исходной ошибки и проверьте ${label} на целевой ветке (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Уточните ветку исходной ошибки и проверьте ${objectLabel} на целевой ветке (будущая проверка, ещё не выполнена).`,
           missingDataNote: 'Нужна запись ветки Git для запуска с ошибкой.',
         };
       }
@@ -1898,7 +1984,7 @@ export function renderFindingText(
             'Позже в журнале этого проекта отмечен другой SHA коммита, отличный от коммита этого успешного запуска.',
           whatIsUnknown:
             'Родство коммитов (предок/потомок), текущий HEAD и менялись ли связанные файлы между коммитами или локально.',
-          whatToCheck: `Уточните текущий коммит и при изменении кода повторите ${label} (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Уточните текущий коммит и при изменении кода повторите ${objectLabel} (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -1909,7 +1995,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'Последняя известная ветка проекта в журналах отличается от ветки этой проверки.',
           whatIsUnknown: 'Актуален ли успех для последней ветки.',
-          whatToCheck: `Уточните рабочую ветку и при необходимости повторите ${label} (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Уточните рабочую ветку и при необходимости повторите ${objectLabel} (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -2016,7 +2102,7 @@ export function renderFindingText(
             'Конфликтующие запуски имеют одинаковые метки времени без доказанного порядка, поэтому нельзя подтвердить ни восстановление, ни регрессию.',
           whatIsUnknown:
             'Какой из конфликтующих запусков завершился последним и каково фактическое состояние рабочей копии.',
-          whatToCheck: `Повторите ${label}, чтобы подтвердить текущий результат (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Повторите ${objectLabel}, чтобы подтвердить текущий результат (будущая проверка, ещё не выполнена).`,
           missingDataNote: 'Нужны различающиеся метки времени или доказанный порядок в пределах одной сессии.',
         };
       }
@@ -2029,7 +2115,7 @@ export function renderFindingText(
             'Несколько ожидающих вызовов инструментов разделяли один идентификатор/контекст вызова, поэтому результат нельзя надёжно сопоставить.',
           whatIsUnknown:
             'Какой именно вызов дал какой результат и завершилась ли эта команда успехом или ошибкой.',
-          whatToCheck: `Проверьте исходные записи журнала и при необходимости повторите ${label} для подтверждения (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Проверьте исходные записи журнала и при необходимости повторите ${objectLabel} для подтверждения (будущая проверка, ещё не выполнена).`,
           missingDataNote: 'Нужно однозначное сопоставление вызова и результата в исходных журналах.',
         };
       }
@@ -2040,7 +2126,7 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'Зафиксирован 1 запуск с ошибкой (остаётся видимым во «Все команды» даже при нуле повторных групп).',
           whatIsUnknown: 'Была ли ошибка исправлена позже вне выбранных журналов.',
-          whatToCheck: `Изучите вывод ошибки и повторите ${label} после исправления (будущая проверка, ещё не выполнена).`,
+          whatToCheck: `Изучите вывод ошибки и повторите ${objectLabel} после исправления (будущая проверка, ещё не выполнена).`,
           missingDataNote: null,
         };
       }
@@ -2084,8 +2170,51 @@ export function renderFindingText(
           condition,
           whatIsVisible: 'Последний запуск был прерван или отменён до завершения.',
           whatIsUnknown: 'Нужно ли повторить проверку для текущей задачи.',
-          whatToCheck: `Уточните, нужно ли повторить ${label} (отмена не означает PASS).`,
+          whatToCheck: `Уточните, нужно ли повторить ${objectLabel} (отмена не означает PASS).`,
           missingDataNote: null,
+        };
+      }
+      if (finding.reasonCode === 'later_call_cwd_mismatch') {
+        const isCheck = m.isVerificationCheck === true;
+        const nounGen = isCheck ? 'той же проверки' : 'той же команды';
+        const nounAcc = isCheck ? 'та же проверка' : 'та же команда';
+        const count = m.unlinkedCwdMismatchCount ?? 1;
+        return {
+          statusLabel,
+          title:
+            count > 1
+              ? `${label}: позже ${pluralRu(count, 'запрошен', 'запрошено', 'запрошено')} ещё ${count} ${pluralRu(count, 'вызов', 'вызова', 'вызовов')} ${nounGen} — результат не связан с этой папкой`
+              : `${label}: позже запрошена ${nounAcc} — результат нельзя связать с этой папкой`,
+          condition,
+          whatIsVisible:
+            count > 1
+              ? `В этой папке известен только результат предыдущего успешного запуска. Позже ${pluralRu(count, 'зафиксирован', 'зафиксировано', 'зафиксировано')} ещё ${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} ${nounGen}, но ответ для них пришёл с другой рабочей папкой — они не засчитаны в подтверждённые запуски.`
+              : `В этой папке известен только результат предыдущего успешного запуска. Позже запрошена ${nounAcc}, но ответ для неё пришёл с другой рабочей папкой — этот вызов не засчитан в подтверждённые запуски.`,
+          whatIsUnknown:
+            'Успешно ли завершился более поздний вызов, была ли ошибка и относится ли ответ к этой папке — несвязанный ответ сюда не переносится.',
+          whatToCheck: `Проверьте несопоставленную запись в исходном журнале и при необходимости повторите ${objectLabel} в целевой папке (будущая проверка, ещё не выполнена).`,
+          missingDataNote:
+            'Нужен результат более позднего вызова с совместимой рабочей папкой.',
+        };
+      }
+      if (finding.reasonCode === 'unlinked_cwd_mismatch_ambiguous_order') {
+        const isCheck = m.isVerificationCheck === true;
+        const nounGen = isCheck ? 'той же проверки' : 'той же команды';
+        const count = m.unlinkedCwdMismatchCount ?? 1;
+        return {
+          statusLabel,
+          title:
+            count > 1
+              ? `${label}: ${count} ${pluralRu(count, 'несопоставленный вызов', 'несопоставленных вызова', 'несопоставленных вызовов')} ${nounGen} (разная папка, порядок неясен)`
+              : `${label}: несопоставленный вызов ${nounGen} (разная папка, порядок неясен)`,
+          condition,
+          whatIsVisible:
+            `В этой папке есть подтверждённый успешный запуск, и также ${pluralRu(count, 'зафиксирован', 'зафиксировано', 'зафиксировано')} ${count} ${pluralRu(count, 'запрос', 'запроса', 'запросов')} ${nounGen}, для которых ответ пришёл с другой рабочей папкой. Хронология неоднозначна — нельзя утверждать, какой вызов был позже.`,
+          whatIsUnknown:
+            'Какой вызов произошёл позже, завершился ли несвязанный вызов успехом или ошибкой и относится ли он к этой папке.',
+          whatToCheck: `Проверьте исходные записи журнала и при необходимости повторите ${objectLabel} в целевой папке для подтверждения (будущая проверка, ещё не выполнена).`,
+          missingDataNote:
+            'Нужны совместимая рабочая папка и однозначный порядок записей.',
         };
       }
       if (finding.reasonCode === 'latest_run_passed_exit_zero') {

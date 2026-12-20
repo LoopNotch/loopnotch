@@ -25,6 +25,7 @@ import {
   LIMITS,
   type AnalysisReport,
   type BatchInputFile,
+  type CompoundCheckHint,
   type ExternalRunCandidate,
   type FileDiagnostic,
 } from '../core/types';
@@ -289,6 +290,22 @@ export function App() {
     setReturnFromJump(null);
     setFocusedEvidence((prev) => (prev && prev.groupKey === key ? prev : null));
     setCasesOpen(false);
+  };
+
+  const handleSelectCompoundHint = (hint: CompoundCheckHint) => {
+    const targetGroup = report.groups.find((g) => g.number === hint.groupNumber);
+    if (!targetGroup) return;
+    if (!filteredGroups.some((g) => g.key === targetGroup.key)) {
+      setActiveFilter('allCommands');
+    }
+    setReturnFromJump(null);
+    setSelectedKey(targetGroup.key);
+    setCasesOpen(false);
+    setFocusedEvidence((prev) => ({
+      groupKey: targetGroup.key,
+      runIndex: hint.runIndex,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }));
   };
 
   const handleJumpToEvidence = (
@@ -736,7 +753,9 @@ export function App() {
     const nextLogFiles = baseFiles.concat(newLogEntries.map((e) => e.file));
     const parsed = parseBatch(batchInputs, locale);
     const analyzed = stripRawOutputsForUi(
-      analyze(parsed.events, options.joinAsSingleProject)
+      analyze(parsed.events, options.joinAsSingleProject, {
+        cwdMismatchCalls: parsed.cwdMismatchCandidates,
+      })
     );
 
     if (loadVersionRef.current !== token) return;
@@ -985,6 +1004,7 @@ export function App() {
                 diagnostics={diagnostics}
                 externalFindings={reviewEvaluation.externalFindings}
                 externalDispatchErrorCount={reviewEvaluation.externalDispatchErrorCount}
+                unconfirmedCwdMismatchCount={report.unconfirmedCwdMismatchCount ?? 0}
                 isDemo={isDemo}
                 customLabels={customLabels}
                 locale={locale}
@@ -993,19 +1013,23 @@ export function App() {
                 onInspectDiagnostics={handleInspectDiagnostics}
               />
 
-              {activeProject && activeProject.checks.length > 0 && (
-                <ChecksOverview
-                  project={activeProject}
-                  ccusageSummary={ccusageSummary}
-                  selectedKey={selectedGroup?.key ?? null}
-                  isDemo={isDemo}
-                  customLabels={customLabels}
-                  resetNonce={resetNonce}
-                  locale={locale}
-                  dict={dict}
-                  onSelectCase={handleSelectCase}
-                />
-              )}
+              {activeProject &&
+                (activeProject.checks.length > 0 ||
+                  (activeProject.compoundCheckHints?.length ?? 0) > 0) && (
+                  <ChecksOverview
+                    project={activeProject}
+                    ccusageSummary={ccusageSummary}
+                    selectedKey={selectedGroup?.key ?? null}
+                    selectedGroupNumber={selectedGroup?.number ?? null}
+                    isDemo={isDemo}
+                    customLabels={customLabels}
+                    resetNonce={resetNonce}
+                    locale={locale}
+                    dict={dict}
+                    onSelectCase={handleSelectCase}
+                    onSelectCompoundHint={handleSelectCompoundHint}
+                  />
+                )}
 
               <CaseDetail
                 group={selectedGroup}
@@ -1017,6 +1041,8 @@ export function App() {
                 externalFindings={reviewEvaluation.externalFindings}
                 externalCandidateCount={reviewEvaluation.externalCandidateCount}
                 externalDispatchErrorCount={reviewEvaluation.externalDispatchErrorCount}
+                unconfirmedCwdMismatchCount={report.unconfirmedCwdMismatchCount ?? 0}
+                unconfirmedCwdMismatchRefs={report.unconfirmedCwdMismatchRefs ?? []}
                 diagnostics={diagnostics}
                 focusedRunIndex={
                   selectedGroup && focusedEvidence?.groupKey === selectedGroup.key
@@ -1069,6 +1095,7 @@ export function App() {
                 rejectedReason={rejectedReason}
                 hasGroups={report.groups.length > 0}
                 uniqueExternalCount={reviewEvaluation.externalCandidateCount}
+                uniqueCwdMismatchCount={report.unconfirmedCwdMismatchCount ?? 0}
                 resetNonce={resetNonce}
                 forceOpenNonce={diagnosticsOpenNonce}
                 report={report}
