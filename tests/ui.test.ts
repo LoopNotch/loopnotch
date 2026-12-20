@@ -291,3 +291,31 @@ describe('i18n tool_ok and verifiedCheckUnconfirmedNote wording', () => {
     expect(ru.caseDetail.verifiedCheckUnconfirmedNote).not.toMatch(/с кодом 0|код(?:ом)?(?:\s+завершения)?\s*0/i);
   });
 });
+
+describe('buildWhyInReport intermediate unknown passing branch', () => {
+  it('attributes missing branch to a subsequent passing run instead of the latest run when passCount > 1 or latest branch is known', () => {
+    const midUnknownGroup = makeGroup({
+      classification: 'recovered_after_error',
+      hasAmbiguousOrder: false,
+      passCount: 2,
+      freshness: 'same_branch_commit_unknown',
+      recoveryBranchComparison: 'unknown',
+      recoveryBranchMissingSide: 'pass',
+      last: makeRun({
+        callId: 'c3',
+        status: 'ok',
+        statusReason: 'tool_ok',
+        ok: true,
+        gitBranch: 'feat/b',
+      }),
+    });
+
+    const enWhy = buildWhyInReport(midUnknownGroup, 'en');
+    const ruWhy = buildWhyInReport(midUnknownGroup, 'ru');
+
+    expect(enWhy).toContain('A subsequent passing run has no recorded Git branch');
+    expect(enWhy).not.toMatch(/latest run passed,\s*but its Git branch is unknown/i);
+    expect(ruWhy).toContain('У одного из последующих успешных запусков ветка Git не записана');
+    expect(ruWhy).not.toMatch(/Последний запуск прошёл успешно,\s*но ветка неизвестна/i);
+  });
+});

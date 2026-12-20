@@ -400,11 +400,19 @@ export function buildWhyInReport(
     group.recoveryBranchComparison === 'unknown' &&
     group.recoveryBranchMissingSide === 'pass'
   ) {
-    parts.push(
-      locale === 'en'
-        ? 'The latest run passed, but its Git branch is unknown in the logs — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.'
-        : 'Последний запуск прошёл успешно, но ветка неизвестна — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, исходная проверка не закрыта.'
-    );
+    if (group.passCount > 1 || Boolean(group.last.gitBranch?.trim())) {
+      parts.push(
+        locale === 'en'
+          ? 'A subsequent passing run has no recorded Git branch in the logs — neither branch match nor difference with the failing run can be confirmed, so recovery on the original branch stays unconfirmed.'
+          : 'У одного из последующих успешных запусков ветка Git не записана — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, успех на исходной ветке пока не подтверждён.'
+      );
+    } else {
+      parts.push(
+        locale === 'en'
+          ? 'The latest run passed, but its Git branch is unknown in the logs — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.'
+          : 'Последний запуск прошёл успешно, но ветка неизвестна — нельзя подтвердить ни совпадение, ни различие с веткой ошибки, исходная проверка не закрыта.'
+      );
+    }
   } else if (
     group.recoveryBranchComparison === 'unknown' &&
     group.recoveryBranchMissingSide === 'error'

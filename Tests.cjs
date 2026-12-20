@@ -1000,4 +1000,50 @@ function claudeLine(sessionId, cwd, gitBranch, timestamp, role, content) {
   assert.equal(extEval.externalFindings[0].isOpen, true);
 }
 
-console.log('50 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity)');
+// 34. LoopNotch 0.5.0 final: mid-unknown intermediate passing run wording across presets and locales
+{
+  const midUnknownRaw = [
+    claudeLine('s0', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'assistant', [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s0', '/work/example', 'feat/a', '2026-12-17T10:00:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't0', is_error: true, content: '1 failed' }]),
+    claudeLine('s1', '/work/example', undefined, '2026-12-17T10:01:00Z', 'assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s1', '/work/example', undefined, '2026-12-17T10:01:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: '1 passed' }]),
+    claudeLine('s2', '/work/example', 'feat/b', '2026-12-17T10:02:00Z', 'assistant', [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }]),
+    claudeLine('s2', '/work/example', 'feat/b', '2026-12-17T10:02:00Z', 'user', [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '1 passed' }]),
+  ].join('\n');
+  const midRep = engine.analyze(engine.parseLogContent(midUnknownRaw, 1, 'mid-unknown.jsonl').events);
+  assert.equal(midRep.groups.length, 1);
+  const midGroup = midRep.groups[0];
+  assert.equal(midGroup.last.callRef, 'Строка 5');
+  assert.deepEqual(midGroup.runs.map((r) => r.gitBranch || null), ['feat/a', null, 'feat/b']);
+  assert.equal(midGroup.recoveryBranchComparison, 'unknown');
+  assert.equal(midGroup.recoveryBranchMissingSide, 'pass');
+  assert.equal(engine.isOpenVerificationGroup(midGroup), true);
+  const midR01 = engine.evaluateReviewFindings(midRep).findings.find((f) => f.ruleId === 'LN-R01-branch-verification');
+  assert.equal(midR01.reasonCode, 'pass_branch_unknown');
+  assert.deepEqual(midR01.evidenceRefs.map((r) => [r.callRef, r.role]), [
+    ['Строка 1', 'failure'],
+    ['Строка 3', 'pass'],
+  ]);
+  const midSel = engine.getDefaultSelection(midRep);
+  for (const preset of ['brief', 'checklist', 'continuation_prompt']) {
+    for (const locale of ['ru', 'en']) {
+      const caseText = engine.buildCaseHandoff(midGroup, preset, { locale }).text;
+      const repText = engine.buildReportHandoff(midRep, midSel, preset, { locale }).text;
+      for (const text of [caseText, repText]) {
+        assert.ok(!text.includes('feat/a'), `leaked feat/a in ${preset}/${locale}`);
+        assert.ok(!text.includes('feat/b'), `leaked feat/b in ${preset}/${locale}`);
+        if (locale === 'ru') {
+          assert.ok(text.toLowerCase().includes('у одного из последующих успешных запусков ветка не записана'), `missing RU phrase in ${preset}`);
+          assert.ok(text.toLowerCase().includes('успех на исходной ветке пока не подтверждён'), `missing RU unconfirmed phrase in ${preset}`);
+          assert.ok(!/последний запуск(?:\s+в\s+[^.,;]+)?\s+прошёл успешно,\s*(?:но|однако)\s+ветк/i.test(text), `blamed latest run in RU ${preset}`);
+        } else {
+          assert.ok(/subsequent passing run/i.test(text), `missing EN phrase in ${preset}`);
+          assert.ok(/not yet confirmed/i.test(text), `missing EN unconfirmed phrase in ${preset}`);
+          assert.ok(!/latest run(?:\s+in\s+[^.,;]+)?\s+passed,\s*but\s+(?:its|the)\s+(?:git\s+)?branch/i.test(text), `blamed latest run in EN ${preset}`);
+        }
+      }
+    }
+  }
+}
+
+console.log('51 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity + 1 LoopNotch 0.5.0 final handoff wording)');

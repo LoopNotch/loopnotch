@@ -136,7 +136,7 @@ export const en: Dictionary = {
       'This check previously failed on another branch and has no subsequent passing run on that branch.',
     passBranchUnknown: 'Passing branch unknown',
     passBranchUnknownDesc:
-      'The latest run passed, but its branch is unknown — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
+      'A subsequent passing run has no recorded branch — neither branch match nor difference with the failing run can be confirmed, so the original check stays open.',
     errorBranchUnknown: 'Failing branch unknown',
     errorBranchUnknownDesc:
       'The latest run passed, but the branch of the earlier failing run is unknown — neither branch match nor difference can be confirmed, so the original check stays open.',
@@ -251,7 +251,7 @@ export const en: Dictionary = {
     unknownBranchUnconfirmedVerdict: 'Branch unknown — unconfirmed',
     branchUnknown: 'branch unknown',
     unknownPassBranchBanner:
-      'The latest run passed, but its Git branch is unknown (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
+      'A subsequent passing run has no recorded Git branch (no fresh branch metadata was recorded, including after a silent branch switch). The original check remains open: neither a branch match nor a branch difference with the failing run can be confirmed — confirm the target branch and verify on it.',
     unknownErrorBranchBanner:
       'The latest run passed, but the Git branch of the earlier failing run is unknown. The original check remains open: neither a branch match nor a branch difference can be confirmed — confirm the target branch before re-running.',
     multiClusterBanner:

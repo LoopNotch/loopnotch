@@ -253,8 +253,9 @@ function branchConfirmationSuffix(
   item: Pick<
     SafeCheckRow,
     'successOnDifferentBranch' | 'recoveryBranchComparison' | 'recoveryBranchMissingSide'
-  >,
-  locale: Locale
+  > & { freshness?: CheckFreshness | null; passCount?: number },
+  locale: Locale,
+  hasMultiplePasses = false
 ): string {
   if (item.successOnDifferentBranch) {
     return locale === 'en'
@@ -263,6 +264,17 @@ function branchConfirmationSuffix(
   }
   if (item.recoveryBranchComparison === 'unknown') {
     if (item.recoveryBranchMissingSide === 'pass') {
+      const multiOrKnownLatest =
+        hasMultiplePasses ||
+        (item.passCount ?? 0) > 1 ||
+        (item.freshness != null &&
+          item.freshness !== 'version_unknown' &&
+          item.freshness !== 'needs_attention');
+      if (multiOrKnownLatest) {
+        return locale === 'en'
+          ? 'a subsequent passing run has no recorded branch; branch match/difference unconfirmed'
+          : 'у одного из последующих успешных запусков ветка не записана; совпадение или различие веток не подтверждено';
+      }
       return locale === 'en'
         ? 'passing run branch unknown; branch match/difference unconfirmed'
         : 'ветку успешного запуска установить нельзя; совпадение или различие веток не подтверждено';
@@ -285,6 +297,9 @@ function describeFreshnessSentence(
     if (hasBranchAmbiguity && freshness === 'matches_known_version') {
       return 'Latest run freshness: matches known code version in the logs, though uncommitted local changes cannot be ruled out.';
     }
+    if (hasBranchAmbiguity && freshness === 'same_branch_commit_unknown') {
+      return 'Latest run freshness: matches the latest known branch in the logs, though commit is unknown and uncommitted local changes cannot be ruled out.';
+    }
     switch (freshness) {
       case 'needs_attention':
         return 'Check relevance: needs attention because the latest run did not pass.';
@@ -302,6 +317,9 @@ function describeFreshnessSentence(
   }
   if (hasBranchAmbiguity && freshness === 'matches_known_version') {
     return 'Актуальность последнего запуска: в журналах совпадает известная версия кода, однако незафиксированные локальные изменения исключить нельзя.';
+  }
+  if (hasBranchAmbiguity && freshness === 'same_branch_commit_unknown') {
+    return 'Актуальность последнего запуска: ветка совпадает с последней известной в журналах, но коммит неизвестен, а незафиксированные локальные изменения исключить нельзя.';
   }
   switch (freshness) {
     case 'needs_attention':
@@ -333,9 +351,12 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
           return `The subsequent passing run in ${c.lastAgent} happened on a different branch.`;
         }
         if (hasUnknownRecoveryBranch(c)) {
-          return c.recoveryBranchMissingSide === 'pass'
-            ? `The latest run in ${c.lastAgent} passed, but the branch of the passing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference with the failing run can be confirmed.`
-            : `The latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference can be confirmed.`;
+          if (c.recoveryBranchMissingSide === 'pass') {
+            return c.passCount > 1
+              ? `The latest run in ${c.lastAgent} passed. One of the subsequent passing runs had no recorded Git branch (branch could not be determined), so neither a branch match nor a branch difference with the failing run can be confirmed. Recovery on the failing branch is not yet confirmed.`
+              : `The latest run in ${c.lastAgent} passed, but the branch of the passing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference with the failing run can be confirmed. Recovery on the failing branch is not yet confirmed.`;
+          }
+          return `The latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata in the logs), so neither a branch match nor a branch difference can be confirmed.`;
         }
         if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
           if (c.hasMixedBranches) {
@@ -358,9 +379,12 @@ function lastRunSentence(c: SafeCaseFact, locale: Locale): string {
         return `Последующий успешный запуск в ${c.lastAgent} выполнен на другой ветке.`;
       }
       if (hasUnknownRecoveryBranch(c)) {
-        return c.recoveryBranchMissingSide === 'pass'
-          ? `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток с запуском, где произошла ошибка.`
-          : `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку предыдущего запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток.`;
+        if (c.recoveryBranchMissingSide === 'pass') {
+          return c.passCount > 1
+            ? `Последний запуск в ${c.lastAgent} прошёл успешно. У одного из последующих успешных запусков ветка не записана, поэтому нельзя подтвердить ни совпадение, ни различие с веткой ошибки. Успех на исходной ветке пока не подтверждён.`
+            : `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие с веткой ошибки. Успех на исходной ветке пока не подтверждён.`;
+        }
+        return `Последний запуск в ${c.lastAgent} прошёл успешно, однако ветку предыдущего запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому нельзя подтвердить ни совпадение, ни различие веток.`;
       }
       if (c.failCount > 0 && c.recoveryBranchComparison === 'same') {
         if (c.hasMixedBranches) {
@@ -725,7 +749,13 @@ function renderBrief(bundle: HandoffFactBundle, locale: Locale): string {
             : `${chk.safeLabel} (конфликтующие исходы с одинаковым временем, порядок не подтверждён)`;
         }
         const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
-        const confirmNote = branchConfirmationSuffix(chk, locale);
+        const confirmNote = branchConfirmationSuffix(
+          chk,
+          locale,
+          bundle.cases.some(
+            (c) => c.projectId === chk.projectId && c.groupNumber === chk.groupNumber && c.passCount > 1
+          )
+        );
         const fLabel = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
         const parts = [statusLabel(chk.lastStatus, locale), fLabel];
         if (confirmNote) parts.push(confirmNote);
@@ -854,15 +884,23 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
           : 'успех на другой ветке; исправление для ветки с ошибкой не подтверждено'
       );
     } else if (hasUnknownRecoveryBranch(c)) {
-      details.push(
-        c.recoveryBranchMissingSide === 'pass'
-          ? locale === 'en'
-            ? 'passing run branch unknown; branch match/difference with failing run unconfirmed'
-            : 'ветку успешного запуска установить нельзя; совпадение или различие с веткой ошибки не подтверждено'
-          : locale === 'en'
+      if (c.recoveryBranchMissingSide === 'pass') {
+        details.push(
+          c.passCount > 1
+            ? locale === 'en'
+              ? 'a subsequent passing run has no recorded branch; branch match/difference with failing run unconfirmed'
+              : 'у одного из последующих успешных запусков ветка не записана; совпадение или различие с веткой ошибки не подтверждено'
+            : locale === 'en'
+              ? 'passing run branch unknown; branch match/difference with failing run unconfirmed'
+              : 'ветку успешного запуска установить нельзя; совпадение или различие с веткой ошибки не подтверждено'
+        );
+      } else {
+        details.push(
+          locale === 'en'
             ? 'failing run branch unknown; branch match/difference with passing run unconfirmed'
             : 'ветку запуска с ошибкой установить нельзя; совпадение или различие веток не подтверждено'
-      );
+        );
+      }
     }
     if (c.freshness) {
       const hasAmbiguity = c.successOnDifferentBranch || hasUnknownRecoveryBranch(c);
@@ -911,7 +949,13 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
     }
     const hasAmbiguity = chk.successOnDifferentBranch || hasUnknownRecoveryBranch(chk);
     const fText = formatAmbiguousFreshnessLabel(chk.freshness, hasAmbiguity, locale);
-    const confirmNote = branchConfirmationSuffix(chk, locale);
+    const confirmNote = branchConfirmationSuffix(
+      chk,
+      locale,
+      bundle.cases.some(
+        (c) => c.projectId === chk.projectId && c.groupNumber === chk.groupNumber && c.passCount > 1
+      )
+    );
     const suffix = confirmNote ? `; ${confirmNote}` : '';
     factLines.push(
       locale === 'en'
@@ -950,8 +994,8 @@ function renderChecklist(bundle: HandoffFactBundle, locale: Locale): string {
       riskLines.push(
         c.recoveryBranchMissingSide === 'pass'
           ? locale === 'en'
-            ? `- ${c.safeLabel}: a subsequent passing run lacked branch metadata (branch could not be determined) — neither branch match nor difference with the failing run can be confirmed.`
-            : `- ${c.safeLabel}: последний запуск прошёл успешно, но ветку успешного запуска установить нельзя — ни совпадение, ни различие с веткой ошибки не подтверждено.`
+            ? `- ${c.safeLabel}: a subsequent passing run lacked branch metadata (branch could not be determined) — neither branch match nor difference with the failing run can be confirmed; recovery on the failing branch is not yet confirmed.`
+            : `- ${c.safeLabel}: у одного из последующих успешных запусков ветка не записана — ни совпадение, ни различие с веткой ошибки не подтверждено; успех на исходной ветке пока не подтверждён.`
           : locale === 'en'
             ? `- ${c.safeLabel}: latest run passed, but the branch of the earlier failing run could not be determined — neither branch match nor difference can be confirmed.`
             : `- ${c.safeLabel}: последний запуск прошёл успешно, но ветку предыдущего запуска с ошибкой установить нельзя — ни совпадение, ни различие веток не подтверждено.`
@@ -1217,7 +1261,13 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
         locale === 'en'
           ? 'uncommitted changes cannot be ruled out'
           : 'незафиксированные изменения исключить нельзя';
-      const confirmNote = branchConfirmationSuffix(chk, locale);
+      const confirmNote = branchConfirmationSuffix(
+        chk,
+        locale,
+        bundle.cases.some(
+          (c) => c.projectId === chk.projectId && c.groupNumber === chk.groupNumber && c.passCount > 1
+        )
+      );
       const branchNote = confirmNote
         ? chk.successOnDifferentBranch
           ? locale === 'en'
@@ -1278,8 +1328,8 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       if (hasUnknownRecoveryBranch(c)) {
         return c.recoveryBranchMissingSide === 'pass'
           ? locale === 'en'
-            ? `- ${c.safeLabel}: ${errDetail}; a subsequent passing run lacked branch metadata (branch could not be determined), so neither branch match nor difference with the failing run can be confirmed.`
-            : `- ${c.safeLabel}: ${errDetail}; последний запуск в ${c.lastAgent} прошёл успешно, но ветку успешного запуска установить нельзя (в журнале нет данных о ветке), поэтому ни совпадение, ни различие с веткой ошибки не подтверждено.`
+            ? `- ${c.safeLabel}: ${errDetail}; a subsequent passing run lacked branch metadata (branch could not be determined), so neither branch match nor difference with the failing run can be confirmed; recovery on the failing branch is not yet confirmed.`
+            : `- ${c.safeLabel}: ${errDetail}; у одного из последующих успешных запусков ветка не записана, поэтому ни совпадение, ни различие с веткой ошибки не подтверждено; успех на исходной ветке пока не подтверждён.`
           : locale === 'en'
             ? `- ${c.safeLabel}: ${errDetail}; latest run in ${c.lastAgent} passed, but the branch of the earlier failing run could not be determined (missing branch metadata), so neither branch match nor difference can be confirmed.`
             : `- ${c.safeLabel}: ${errDetail}; последний запуск в ${c.lastAgent} прошёл успешно, но ветку запуска с ошибкой установить нельзя (в журнале нет данных о ветке), поэтому ни совпадение, ни различие веток не подтверждено.`;
@@ -1359,15 +1409,23 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
           : 'слишком большой вывод ошибки (исключён из сравнения)'
       );
     if (hasUnknownRecoveryBranch(c)) {
-      reasons.push(
-        c.recoveryBranchMissingSide === 'pass'
-          ? locale === 'en'
-            ? 'branch of passing run missing'
-            : 'не указана ветка успешного запуска'
-          : locale === 'en'
+      if (c.recoveryBranchMissingSide === 'pass') {
+        reasons.push(
+          c.passCount > 1
+            ? locale === 'en'
+              ? 'branch not recorded for one of the subsequent passing runs'
+              : 'у одного из последующих успешных запусков ветка не записана'
+            : locale === 'en'
+              ? 'branch of passing run missing'
+              : 'не указана ветка успешного запуска'
+        );
+      } else {
+        reasons.push(
+          locale === 'en'
             ? 'branch of earlier failing run missing'
             : 'не указана ветка предыдущего запуска с ошибкой'
-      );
+        );
+      }
     } else if (hasUnknownRegressionBranch(c)) {
       reasons.push(
         locale === 'en'
@@ -1441,8 +1499,8 @@ function renderContinuationPrompt(bundle: HandoffFactBundle, locale: Locale): st
       .join(', ');
     nextSteps.push(
       locale === 'en'
-        ? `- Confirm the target branch and whether the passing run applies to it, then re-run only ${labels} if needed.`
-        : `- Уточни целевую ветку и проверь, относится ли успешный запуск к нужной ветке, затем при необходимости повтори только ${labels}.`
+        ? `- Confirm the target branch and whether a subsequent passing run applies to it, then re-run only ${labels} if needed.`
+        : `- Уточни целевую ветку и проверь, относится ли последующий успешный запуск к нужной ветке, затем при необходимости повтори только ${labels}.`
     );
   }
   if (stillFailingCases.length > 0) {

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 import { describe, expect, it, vi } from 'vitest';
 import { parseLogContent } from '../src/adapters';
-import { matchCcusageToReport } from '../src/ccusage/index';
+import { isOpenVerificationGroup, matchCcusageToReport } from '../src/ccusage/index';
 import { analyze } from '../src/core/analyze';
+import { evaluateReviewFindings } from '../src/core/findings';
 import type { AgentName, RunEvent, RunStatus } from '../src/core/types';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from '../src/demo/sampleData';
 import { detectInitialLocale, getDictionary } from '../src/i18n/index';
@@ -1159,6 +1160,100 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
       for (const text of [enCase, enRep]) {
         expect(text).not.toContain('latest run passed, but its branch could not be determined');
         expect(text).toContain('a subsequent passing run lacked branch metadata (branch could not be determined)');
+      }
+    }
+  });
+
+  it('final 0.5.0: mid-unknown.jsonl clarifies intermediate unknown-branch passing run across all presets, locales, and levels', () => {
+    const raw = [
+      JSON.stringify({
+        sessionId: 's0',
+        cwd: '/work/example',
+        gitBranch: 'feat/a',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's0',
+        cwd: '/work/example',
+        gitBranch: 'feat/a',
+        timestamp: '2026-12-17T10:00:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't0', is_error: true, content: '1 failed' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's1',
+        cwd: '/work/example',
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's1',
+        cwd: '/work/example',
+        timestamp: '2026-12-17T10:01:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: '1 passed' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's2',
+        cwd: '/work/example',
+        gitBranch: 'feat/b',
+        timestamp: '2026-12-17T10:02:00Z',
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'dotnet test --project Example.Tests' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's2',
+        cwd: '/work/example',
+        gitBranch: 'feat/b',
+        timestamp: '2026-12-17T10:02:00Z',
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '1 passed' }] },
+      }),
+    ].join('\n');
+
+    const report = analyze(parseLogContent(raw, 1, 'mid-unknown.jsonl').events);
+    expect(report.groups).toHaveLength(1);
+    const group = report.groups[0]!;
+    expect(group.last.callRef).toBe('Строка 5');
+    expect(group.runs).toHaveLength(3);
+    expect(group.runs.map((r) => r.gitBranch ?? null)).toEqual(['feat/a', null, 'feat/b']);
+    expect(group.recoveryBranchComparison).toBe('unknown');
+    expect(group.recoveryBranchMissingSide).toBe('pass');
+    expect(isOpenVerificationGroup(group)).toBe(true);
+
+    const r01 = evaluateReviewFindings(report).findings.find(
+      (f) => f.ruleId === 'LN-R01-branch-verification'
+    )!;
+    expect(r01.reasonCode).toBe('pass_branch_unknown');
+    expect(r01.evidenceRefs.map((r) => [r.callRef, r.role])).toEqual([
+      ['Строка 1', 'failure'],
+      ['Строка 3', 'pass'],
+    ]);
+
+    const sel = getDefaultSelection(report);
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      for (const locale of ['ru', 'en'] as const) {
+        const caseText = buildCaseHandoff(group, preset, { locale }).text;
+        const repText = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseText, repText]) {
+          expect(text).not.toContain('feat/a');
+          expect(text).not.toContain('feat/b');
+          expect(text).not.toContain('/work/example');
+          expect(text).not.toContain('dotnet test');
+          expect(text).not.toContain('Example.Tests');
+          if (locale === 'ru') {
+            expect(text.toLowerCase()).toContain('у одного из последующих успешных запусков ветка не записана');
+            expect(text.toLowerCase()).toContain('успех на исходной ветке пока не подтверждён');
+            expect(text).not.toMatch(/последний запуск(?:\s+в\s+[^.,;]+)?\s+прошёл успешно,\s*(?:но|однако)\s+ветк/i);
+          } else {
+            expect(text).toMatch(/subsequent passing run/i);
+            expect(text).toMatch(/not yet confirmed/i);
+            expect(text).not.toMatch(/latest run(?:\s+in\s+[^.,;]+)?\s+passed,\s*but\s+(?:its|the)\s+(?:git\s+)?branch/i);
+          }
+        }
       }
     }
   });
