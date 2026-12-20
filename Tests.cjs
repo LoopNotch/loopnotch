@@ -1046,4 +1046,360 @@ function claudeLine(sessionId, cwd, gitBranch, timestamp, role, content) {
   }
 }
 
-console.log('51 checks passed (16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity + 1 LoopNotch 0.5.0 final handoff wording)');
+// --- LoopNotch 0.6.0 compound-check hint regression checks ---
+// 35. All 13 controls.cjs commands: strict isVerificationCommand vs detectCompoundCheckHint
+{
+  const controlsCmds = [
+    'npm test',
+    'pytest -q',
+    'cargo test',
+    'go test ./...',
+    'npx vitest run',
+    'npm run build',
+    'npm run typecheck',
+    'pnpm lint',
+    'npm run lint',
+    'dotnet test',
+    'tsc --noEmit',
+    'python -m pytest',
+    './gradlew test',
+  ];
+  for (const cmd of controlsCmds) {
+    assert.equal(engine.isVerificationCommand(cmd), true, `strict standalone: ${cmd}`);
+    assert.equal(engine.detectCompoundCheckHint(cmd), null, `hint standalone: ${cmd}`);
+    assert.equal(engine.isVerificationCommand(`cd src && ${cmd}`), false, `strict cd &&: ${cmd}`);
+    assert.deepEqual(engine.detectCompoundCheckHint(`cd src && ${cmd}`), { kind: 'cd_and_check' }, `hint cd &&: ${cmd}`);
+    assert.equal(engine.isCompoundCheckHint(`cd src && ${cmd}`), true, `isCompoundCheckHint cd &&: ${cmd}`);
+    assert.equal(engine.isVerificationCommand(`${cmd} | tail -n 10`), false, `strict pipe: ${cmd}`);
+    assert.equal(engine.detectCompoundCheckHint(`${cmd} | tail -n 10`), null, `hint pipe: ${cmd}`);
+    assert.equal(engine.isVerificationCommand(`${cmd} && echo done`), false, `strict chain: ${cmd}`);
+    assert.equal(engine.detectCompoundCheckHint(`${cmd} && echo done`), null, `hint chain: ${cmd}`);
+  }
+  for (const neg of ['git status', 'false', 'true']) {
+    assert.equal(engine.isVerificationCommand(neg), false, `strict neg: ${neg}`);
+    assert.equal(engine.detectCompoundCheckHint(neg), null, `hint neg: ${neg}`);
+    assert.equal(engine.isVerificationCommand(`cd src && ${neg}`), false, `strict cd neg: ${neg}`);
+    assert.equal(engine.detectCompoundCheckHint(`cd src && ${neg}`), null, `hint cd neg: ${neg}`);
+  }
+}
+
+// 36. Negative narrow grammar cases
+{
+  const negatives = [
+    'cd - && npm test',
+    'cd -P src && npm test',
+    'cd -- src && npm test',
+    'cd /abs && npm test',
+    'cd ~/src && npm test',
+    'cd .. && npm test',
+    'cd . && npm test',
+    'cd a/../b && npm test',
+    'cd src//sub && npm test',
+    'cd $DIR && npm test',
+    'cd $(pwd) && npm test',
+    'cd `pwd` && npm test',
+    'cd "src" && npm test',
+    "cd 'src' && npm test",
+    'cd src\\ sub && npm test',
+    'cd src && npm test\necho done',
+    'cd src && npm test # comment',
+    '(cd src && npm test)',
+    'cd src && npm test | tail -n 10',
+    'cd src && npm test > out.log',
+    'cd src && npm test && echo ok',
+    'cd a && cd b && npm test',
+    'cd src && npm test; echo ok',
+    'cd src || npm test',
+    'cd src & npm test',
+    "printf '%s\\n' 'cd src && npm test'",
+    'git status',
+    'cd src && git status',
+    'cd src && echo npm test',
+    'cd src && npm test --help',
+  ];
+  for (const neg of negatives) {
+    assert.equal(engine.detectCompoundCheckHint(neg), null, `should reject: ${JSON.stringify(neg)}`);
+    assert.equal(engine.isCompoundCheckHint(neg), false, `isCompoundCheckHint should reject: ${JSON.stringify(neg)}`);
+  }
+}
+
+// 37. All 4 statuses on cd src && npm test (ok, error, unknown, canceled)
+{
+  const base = 1767000000000;
+  const rep = engine.analyze([
+    { agent: 'Codex', sessionId: 's-4', callId: 'c1', cwd: '/demo/p4', cmd: 'cd src && npm test', startedAt: base, completedAt: base + 1000, t: base, status: 'ok', statusReason: 'exit_zero', ok: true, output: 'ok', outputTruncated: false, model: null, fileSlot: 1, fileName: 's.jsonl', callRef: 'L1', resultRef: 'L2' },
+    { agent: 'Codex', sessionId: 's-4', callId: 'c2', cwd: '/demo/p4', cmd: 'cd src && npm test', startedAt: base + 2000, completedAt: base + 3000, t: base + 2000, status: 'error', statusReason: 'exit_nonzero', ok: false, output: 'fail', outputTruncated: false, model: null, fileSlot: 1, fileName: 's.jsonl', callRef: 'L3', resultRef: 'L4' },
+    { agent: 'Codex', sessionId: 's-4', callId: 'c3', cwd: '/demo/p4', cmd: 'cd src && npm test', startedAt: base + 4000, completedAt: null, t: base + 4000, status: 'unknown', statusReason: 'missing_status', ok: null, output: '', outputTruncated: false, model: null, fileSlot: 1, fileName: 's.jsonl', callRef: 'L5', resultRef: null },
+    { agent: 'Codex', sessionId: 's-4', callId: 'c4', cwd: '/demo/p4', cmd: 'cd src && npm test', startedAt: base + 6000, completedAt: base + 7000, t: base + 6000, status: 'canceled', statusReason: 'canceled', ok: null, output: '', outputTruncated: false, model: null, fileSlot: 1, fileName: 's.jsonl', callRef: 'L7', resultRef: 'L8' },
+  ]);
+  assert.equal(rep.groups.length, 1);
+  assert.equal(rep.groups[0].isVerificationCheck, false);
+  assert.equal(rep.projects[0].checks.length, 0);
+  assert.equal(rep.projects[0].lastVerifiedCheck, null);
+  assert.equal(rep.projects[0].compoundCheckHints.length, 4);
+  assert.deepEqual(rep.projects[0].compoundCheckHints.map((h) => h.status), ['canceled', 'unknown', 'error', 'ok']);
+
+  const canceledOnly = engine.analyze([
+    { agent: 'Codex', sessionId: 's-cx', callId: 'cx1', cwd: '/demo/cx', cmd: 'cd src && npm test', startedAt: base, completedAt: base + 500, t: base, status: 'canceled', statusReason: 'canceled', ok: null, output: '', outputTruncated: false, model: null, fileSlot: 1, fileName: 'cx.jsonl', callRef: 'L1', resultRef: 'L2' },
+  ]);
+  for (const locale of ['ru', 'en']) {
+    for (const preset of ['brief', 'checklist', 'continuation_prompt']) {
+      const text = engine.buildReportHandoff(canceledOnly, { selectedProjectId: 1, allowMixProjects: false, selectedGroupKeys: [] }, preset, { locale }).text;
+      if (locale === 'en') {
+        assert.ok(text.includes('the whole command was canceled and check execution is not confirmed'), `${preset}/en missing canceled disclaimer`);
+        assert.ok(!text.includes('## Recent passing checks'), `${preset}/en leaked passing checks`);
+      } else {
+        assert.ok(text.includes('вся команда была отменена, запуск проверки не подтверждён'), `${preset}/ru missing canceled disclaimer`);
+        assert.ok(!text.includes('## Последние успешные проверки'), `${preset}/ru leaked passing checks`);
+      }
+    }
+  }
+}
+
+// 38. Branch-switch non-closure: direct FAIL -> silent git switch -> cd src && npm test exit 0
+{
+  const base = 1767001000000;
+  const evs = [
+    { agent: 'Codex', sessionId: 's-bs', callId: 'b1', cwd: '/demo/bs', cmd: 'npm test', startedAt: base, completedAt: base + 500, t: base, status: 'error', statusReason: 'exit_nonzero', ok: false, output: 'err', outputTruncated: false, model: null, fileSlot: 1, fileName: 'bs.jsonl', callRef: 'L1', resultRef: 'L2', gitBranch: 'feat/work', gitCommit: null, gitDirty: null, gitSource: 'session_meta' },
+    { agent: 'Codex', sessionId: 's-bs', callId: 'b2', cwd: '/demo/bs', cmd: 'git switch main', startedAt: base + 1000, completedAt: base + 1200, t: base + 1000, status: 'ok', statusReason: 'exit_zero', ok: true, output: '', outputTruncated: false, model: null, fileSlot: 1, fileName: 'bs.jsonl', callRef: 'L3', resultRef: 'L4', gitBranch: 'main', gitCommit: null, gitDirty: null, gitSource: 'git_command' },
+    { agent: 'Codex', sessionId: 's-bs', callId: 'b3', cwd: '/demo/bs', cmd: 'cd src && npm test', startedAt: base + 2000, completedAt: base + 2500, t: base + 2000, status: 'ok', statusReason: 'exit_zero', ok: true, output: 'ok', outputTruncated: false, model: null, fileSlot: 1, fileName: 'bs.jsonl', callRef: 'L5', resultRef: 'L6', gitBranch: null, gitCommit: null, gitDirty: null, gitSource: null },
+  ];
+  const r1 = engine.analyze(evs);
+  const g1 = r1.groups.find((gr) => gr.cmd === 'npm test');
+  assert.equal(g1.last.status, 'error');
+  assert.equal(engine.isOpenVerificationGroup(g1), true);
+  assert.equal(r1.projects[0].lastVerifiedCheck, null);
+  assert.equal(r1.projects[0].compoundCheckHints.length, 1);
+
+  const rDiff = engine.analyze(evs.concat([
+    { agent: 'Codex', sessionId: 's-bs', callId: 'b4', cwd: '/demo/bs', cmd: 'npm test', startedAt: base + 3000, completedAt: base + 3500, t: base + 3000, status: 'ok', statusReason: 'exit_zero', ok: true, output: 'ok', outputTruncated: false, model: null, fileSlot: 1, fileName: 'bs.jsonl', callRef: 'L7', resultRef: 'L8', gitBranch: 'main', gitCommit: null, gitDirty: null, gitSource: 'git_command' },
+  ]));
+  const gDiff = rDiff.groups.find((gr) => gr.cmd === 'npm test');
+  assert.equal(gDiff.classification, 'cross_branch_unconfirmed');
+  assert.equal(engine.isOpenVerificationGroup(gDiff), true);
+
+  const rSame = engine.analyze(evs.concat([
+    { agent: 'Codex', sessionId: 's-bs', callId: 'b4', cwd: '/demo/bs', cmd: 'npm test', startedAt: base + 3000, completedAt: base + 3500, t: base + 3000, status: 'ok', statusReason: 'exit_zero', ok: true, output: 'ok', outputTruncated: false, model: null, fileSlot: 1, fileName: 'bs.jsonl', callRef: 'L7', resultRef: 'L8', gitBranch: 'feat/work', gitCommit: null, gitDirty: null, gitSource: 'session_meta' },
+  ]));
+  const gSame = rSame.groups.find((gr) => gr.cmd === 'npm test');
+  assert.equal(gSame.classification, 'recovered_after_error');
+  assert.equal(engine.isOpenVerificationGroup(gSame), false);
+}
+
+// 39. Multi-dir isolation & duplicate file deduplication
+{
+  const mkCxFile = (id, cwd, ts) => [
+    JSON.stringify({ type: 'session_meta', payload: { id, cwd } }),
+    JSON.stringify({ timestamp: ts, type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: `${id}-c1`, arguments: '{"cmd":"cd src && npm test"}' } }),
+    JSON.stringify({ timestamp: ts, type: 'response_item', payload: { type: 'function_call_output', call_id: `${id}-c1`, output: 'Process exited with code 0\nOutput:\nok' } }),
+  ].join('\n');
+  const fA = mkCxFile('md-a', '/demo/dir-a', '2026-12-15T08:01:00Z');
+  const fB = mkCxFile('md-b', '/demo/dir-b', '2026-12-15T08:02:00Z');
+  const batch = engine.parseBatch([
+    { name: 'a.jsonl', size: Buffer.byteLength(fA), text: fA },
+    { name: 'a-copy.jsonl', size: Buffer.byteLength(fA), text: fA },
+    { name: 'b.jsonl', size: Buffer.byteLength(fB), text: fB },
+  ], 'en');
+  const rep = engine.analyze(batch.events);
+  assert.equal(rep.projects.length, 2);
+  assert.equal(rep.projects[0].compoundCheckHints.length, 1);
+  assert.equal(rep.projects[1].compoundCheckHints.length, 1);
+}
+
+// 40. All 4 agent formats (Codex, Claude Code, OpenCode, Antigravity) with and without confirmed cwd
+{
+  const cases = [
+    [
+      'Codex',
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'f-cx1', cwd: '/demo/app' } }),
+        JSON.stringify({ timestamp: '2026-12-15T08:01:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: '{"cmd":"cd src && npm test"}' } }),
+        JSON.stringify({ timestamp: '2026-12-15T08:02:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'Process exited with code 0\nOutput:\nok' } }),
+      ].join('\n'),
+      [
+        JSON.stringify({ type: 'session_meta', payload: { id: 'f-cx2' } }),
+        JSON.stringify({ timestamp: '2026-12-15T08:01:00Z', type: 'response_item', payload: { type: 'function_call', name: 'exec_command', call_id: 'c2', arguments: '{"cmd":"cd src && npm test"}' } }),
+        JSON.stringify({ timestamp: '2026-12-15T08:02:00Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'c2', output: 'Process exited with code 0\nOutput:\nok' } }),
+      ].join('\n'),
+    ],
+    [
+      'Claude Code',
+      [
+        claudeLine('f-cl1', '/demo/app', null, '2026-12-15T08:01:00Z', 'assistant', [{ type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'cd packages/api && pytest -q' } }]),
+        claudeLine('f-cl1', undefined, null, '2026-12-15T08:02:00Z', 'user', [{ type: 'tool_result', tool_use_id: 'u1', is_error: false, content: '3 passed' }]),
+      ].join('\n'),
+      [
+        claudeLine('f-cl2', undefined, null, '2026-12-15T08:01:00Z', 'assistant', [{ type: 'tool_use', id: 'u2', name: 'Bash', input: { command: 'cd packages/api && pytest -q' } }]),
+        claudeLine('f-cl2', undefined, null, '2026-12-15T08:02:00Z', 'user', [{ type: 'tool_result', tool_use_id: 'u2', is_error: false, content: '3 passed' }]),
+      ].join('\n'),
+    ],
+    [
+      'OpenCode',
+      JSON.stringify({ info: { id: 'f-oc1', directory: '/demo/app' }, messages: [{ info: { role: 'assistant' }, parts: [{ type: 'tool', tool: 'bash', callID: 'o1', state: { status: 'completed', metadata: { exit: 0 }, output: 'ok', input: { command: 'cd crates/core && cargo test' }, time: { start: '2026-12-15T08:01:00Z' } } }] }] }),
+      JSON.stringify({ info: { id: 'f-oc2' }, messages: [{ info: { role: 'assistant' }, parts: [{ type: 'tool', tool: 'bash', callID: 'o2', state: { status: 'completed', metadata: { exit: 0 }, output: 'ok', input: { command: 'cd crates/core && cargo test' }, time: { start: '2026-12-15T08:01:00Z' } } }] }] }),
+    ],
+    [
+      'Antigravity',
+      [
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-15T08:01:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'cd services/web && go test ./...', Cwd: '/demo/app' } }] }),
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-15T08:02:00Z', content: 'Command exited with code 0.\n\nCommand output:\nok' }),
+      ].join('\n'),
+      [
+        JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', created_at: '2026-12-15T08:01:00Z', tool_calls: [{ name: 'run_command', args: { CommandLine: 'cd services/web && go test ./...' } }] }),
+        JSON.stringify({ step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-15T08:02:00Z', content: 'Command exited with code 0.\n\nCommand output:\nok' }),
+      ].join('\n'),
+    ],
+  ];
+  for (const [label, withCwd, noCwd] of cases) {
+    for (const [variant, raw, expScope] of [['with cwd', withCwd, 'cwd'], ['no cwd', noCwd, 'session']]) {
+      const parsed = engine.parseLogContent(raw, 1);
+      assert.equal(parsed.events.length, 1, `${label} ${variant}`);
+      const rep = engine.analyze(parsed.events);
+      assert.equal(rep.projects[0].scopeKind, expScope, `${label} ${variant} scopeKind`);
+      assert.equal(rep.projects[0].checks.length, 0, `${label} ${variant} checks`);
+      assert.equal(rep.projects[0].lastVerifiedCheck, null, `${label} ${variant} lastVerifiedCheck`);
+      assert.equal(rep.projects[0].compoundCheckHints.length, 1, `${label} ${variant} hints`);
+      assert.equal(rep.projects[0].compoundCheckHints[0].kind, 'cd_and_check', `${label} ${variant} kind`);
+    }
+  }
+}
+
+// 41. Canary privacy checks across CompoundCheckHint, safe summary, case & report handoffs (3 presets x RU/EN)
+{
+  const canaries = [
+    'CANARY_CWD_101',
+    'CANARY_SUBDIR_202',
+    'CANARY_CMD_ARG_303',
+    'CANARY_OUTPUT_404',
+    'CANARY_SESSION_505',
+    'CANARY_FILE_606',
+  ];
+  const base = 1767002000000;
+  const rep = engine.analyze([
+    { agent: 'Codex', sessionId: canaries[4], callId: 'cn1', cwd: `/demo/${canaries[0]}`, cmd: `cd ${canaries[1]} && pytest -q --tag=${canaries[2]}`, startedAt: base, completedAt: base + 1000, t: base, status: 'ok', statusReason: 'exit_zero', ok: true, output: `stderr ${canaries[3]}`, outputTruncated: false, model: null, fileSlot: 1, fileName: `${canaries[5]}.jsonl`, callRef: 'L1', resultRef: 'L2' },
+    { agent: 'Codex', sessionId: canaries[4], callId: 'cn2', cwd: `/demo/${canaries[0]}`, cmd: `cd ${canaries[1]} && pytest -q --tag=${canaries[2]}`, startedAt: base + 2000, completedAt: base + 3000, t: base + 2000, status: 'canceled', statusReason: 'canceled', ok: null, output: `stderr ${canaries[3]}`, outputTruncated: false, model: null, fileSlot: 1, fileName: `${canaries[5]}.jsonl`, callRef: 'L3', resultRef: 'L4' },
+  ]);
+  const hints = rep.projects[0].compoundCheckHints;
+  const hintsJson = JSON.stringify(hints);
+  for (const c of canaries) assert.ok(!hintsJson.includes(c), `hint leaked ${c}`);
+
+  const gr = rep.groups[0];
+  const summaryJson = JSON.stringify(engine.toSafeCompoundCheckHintSummary(hints, {}, new Map([[gr.number, gr.key]]), 'en'));
+  for (const c of canaries) assert.ok(!summaryJson.includes(c), `safe summary leaked ${c}`);
+
+  for (const locale of ['ru', 'en']) {
+    for (const preset of ['brief', 'checklist', 'continuation_prompt']) {
+      const caseOut = engine.buildCaseHandoff(gr, preset, { locale });
+      const repOut = engine.buildReportHandoff(rep, { selectedProjectId: 1, allowMixProjects: false, selectedGroupKeys: [] }, preset, { locale });
+      for (const c of canaries) {
+        assert.ok(!caseOut.text.includes(c), `case ${preset}/${locale} text leaked ${c}`);
+        assert.ok(!JSON.stringify(caseOut.bundle.compoundCheckHints).includes(c), `case ${preset}/${locale} hints leaked ${c}`);
+        assert.ok(!JSON.stringify(caseOut.bundle.checks).includes(c), `case ${preset}/${locale} checks leaked ${c}`);
+        assert.ok(!JSON.stringify(caseOut.bundle.verifiedChecks).includes(c), `case ${preset}/${locale} verifiedChecks leaked ${c}`);
+        assert.ok(!repOut.text.includes(c), `report ${preset}/${locale} text leaked ${c}`);
+        assert.ok(!JSON.stringify(repOut.bundle.compoundCheckHints).includes(c), `report ${preset}/${locale} hints leaked ${c}`);
+        assert.ok(!JSON.stringify(repOut.bundle.checks).includes(c), `report ${preset}/${locale} checks leaked ${c}`);
+        assert.ok(!JSON.stringify(repOut.bundle.verifiedChecks).includes(c), `report ${preset}/${locale} verifiedChecks leaked ${c}`);
+      }
+    }
+  }
+}
+
+// --- LoopNotch 0.6.0 Claude Code Bash cwd mismatch regression checks ---
+// 42. control.jsonl vs mismatch.jsonl parity via engine.parseBatch / analyze / findings
+{
+  const controlText = [
+    JSON.stringify({ sessionId: 'demo', type: 'assistant', cwd: '/project', timestamp: '2026-01-01T01:01:01.000Z', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'a', input: { command: 'npm test' } }] } }),
+    JSON.stringify({ sessionId: 'demo', type: 'user', cwd: '/project', timestamp: '2026-01-01T01:01:02.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'ok' }] } }),
+    JSON.stringify({ sessionId: 'demo', type: 'assistant', cwd: '/project', timestamp: '2026-01-01T01:01:03.000Z', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'b', input: { command: 'npm test' } }] } }),
+    JSON.stringify({ sessionId: 'demo', type: 'user', cwd: '/project', timestamp: '2026-01-01T01:01:04.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'error' }] } }),
+  ].join('\n');
+  const mismatchText = controlText.replace(/"cwd":"\/project","timestamp":"2026-01-01T01:01:04.000Z"/, '"cwd":"/elsewhere","timestamp":"2026-01-01T01:01:04.000Z"');
+
+  const ctrlBatch = engine.parseBatch([{ name: 'control.jsonl', size: Buffer.byteLength(controlText), text: controlText }], 'ru');
+  assert.equal(ctrlBatch.events.length, 2);
+  assert.equal(ctrlBatch.diagnostics[0].status, 'ok');
+  assert.equal(ctrlBatch.cwdMismatchCandidates.length, 0);
+  const ctrlRep = engine.analyze(ctrlBatch.events, false, { cwdMismatchCalls: ctrlBatch.cwdMismatchCandidates });
+  const ctrlEval = engine.evaluateReviewFindings(ctrlRep);
+  assert.equal(ctrlEval.findings.find((fn) => fn.ruleId === 'LN-R04-unconfirmed-outcome').status, 'observed');
+
+  const misBatch = engine.parseBatch([{ name: 'mismatch.jsonl', size: Buffer.byteLength(mismatchText), text: mismatchText }], 'ru');
+  assert.equal(misBatch.events.length, 1);
+  assert.equal(misBatch.diagnostics[0].status, 'partial');
+  assert.equal(misBatch.diagnostics[0].skippedCalls, 1);
+  assert.equal(misBatch.diagnostics[0].cwdMismatchCalls, 1);
+  assert.equal(misBatch.cwdMismatchCandidates.length, 1);
+  const misRep = engine.analyze(misBatch.events, false, { cwdMismatchCalls: misBatch.cwdMismatchCandidates });
+  assert.equal(misRep.groups[0].unlinkedCwdMismatch.chronology, 'after_latest');
+  assert.equal(misRep.unconfirmedCwdMismatchCount, 1);
+  const misEval = engine.evaluateReviewFindings(misRep);
+  const misR04 = misEval.findings.find((fn) => fn.ruleId === 'LN-R04-unconfirmed-outcome');
+  assert.equal(misR04.status, 'insufficient_data');
+  assert.equal(misR04.reasonCode, 'later_call_cwd_mismatch');
+  assert.equal(engine.selectTopNextAction(misEval, misRep).kind, 'open_finding');
+  assert.ok(engine.renderFindingText(misR04, 'ru').title.includes('позже запрошена та же проверка'));
+  assert.ok(engine.renderFindingText(misR04, 'en').title.includes('same check requested later'));
+}
+
+// 43. All-mismatch empty report explains why report is empty in RU and EN
+{
+  const onlyMis = [
+    JSON.stringify({ sessionId: 'demo', type: 'assistant', cwd: '/proj-a', timestamp: '2026-01-01T01:01:01.000Z', message: { content: [{ type: 'tool_use', name: 'Bash', id: 'm1', input: { command: 'echo check' } }] } }),
+    JSON.stringify({ sessionId: 'demo', type: 'user', cwd: '/proj-b', timestamp: '2026-01-01T01:01:02.000Z', message: { content: [{ type: 'tool_result', tool_use_id: 'm1', is_error: true, content: 'fail' }] } }),
+  ].join('\n');
+  const ruRes = engine.parseLogContent(onlyMis, 1, 'only.jsonl', 0, 'ru');
+  assert.equal(ruRes.events.length, 0);
+  assert.equal(ruRes.diagnostic.status, 'no_commands');
+  assert.equal(ruRes.diagnostic.cwdMismatchCalls, 1);
+  assert.ok(ruRes.diagnostic.reasons[0].includes('не удалось сопоставить ни одного вызова'));
+  assert.ok(!/потерянн\w*\s+тест/i.test(ruRes.diagnostic.reasons.join(' ')));
+  const enRes = engine.parseLogContent(onlyMis, 1, 'only.jsonl', 0, 'en');
+  assert.ok(enRes.diagnostic.reasons[0].includes('0 confirmed shell commands paired'));
+  assert.ok(!/lost\s+test/i.test(enRes.diagnostic.reasons.join(' ')));
+  const emptyRep = engine.analyze(ruRes.events, false, { cwdMismatchCalls: ruRes.cwdMismatchCandidates });
+  assert.equal(emptyRep.unconfirmedCwdMismatchCount, 1);
+  assert.equal(emptyRep.groups.length, 0);
+}
+
+// 44. Chronology ambiguity, project/command isolation, and canary privacy
+{
+  const base = 1767229260000;
+  const isoRep = engine.analyze(
+    [
+      { agent: 'Claude Code', sessionId: 'Claude Code/CANARY_S', callId: 'c1', cwd: '/CANARY_A', cmd: 'npm test', startedAt: base, completedAt: base + 5000, t: base, status: 'ok', statusReason: 'tool_ok', ok: true, output: 'CANARY_OK', outputTruncated: false, model: null, fileSlot: 1, fileName: 'CANARY_F.jsonl', callRef: 'Строка 1', resultRef: 'Строка 2' },
+      { agent: 'Claude Code', sessionId: 'Claude Code/other', callId: 'c2', cwd: '/CLEAN_B', cmd: 'npm test', startedAt: base, completedAt: base + 1000, t: base, status: 'ok', statusReason: 'tool_ok', ok: true, output: 'ok', outputTruncated: false, model: null, fileSlot: 1, fileName: 'b.jsonl', callRef: 'Строка 3', resultRef: 'Строка 4' },
+    ],
+    false,
+    {
+      cwdMismatchCalls: [
+        { agent: 'Claude Code', sessionId: 'Claude Code/CANARY_S', callId: 'm2', cwd: '/CANARY_A', cmd: 'npm test', startedAt: base + 2000, fileSlot: 1, callRef: 'Строка 5' },
+      ],
+    }
+  );
+  const gA = isoRep.groups.find((gr) => gr.scope === '/CANARY_A');
+  const gB = isoRep.groups.find((gr) => gr.scope === '/CLEAN_B');
+  assert.equal(gA.unlinkedCwdMismatch.chronology, 'ambiguous');
+  assert.equal(gB.unlinkedCwdMismatch, null);
+  const handoffText = engine.buildCaseHandoff(gA, 'continuation_prompt', { locale: 'ru' }).text;
+  assert.ok(!handoffText.includes('CANARY_'));
+  assert.ok(!handoffText.includes('npm test'));
+  assert.ok(handoffText.includes('хронология неоднозначна'));
+}
+
+// The separately imported tutorial must exercise both 0.6.0 features in the shipped engine.
+{
+  const name = '05-agent-checks.jsonl';
+  const text = f(name);
+  const batch = engine.parseBatch([{ name, size: Buffer.byteLength(text), text }], 'ru');
+  const rep = engine.analyze(batch.events, false, { cwdMismatchCalls: batch.cwdMismatchCandidates });
+  assert.equal(rep.unconfirmedCwdMismatchCount, 1);
+  assert.deepEqual(rep.projects[0].compoundCheckHints.map(h => h.kind), ['cd_and_check']);
+  const finding = engine.evaluateReviewFindings(rep).findings.find(fn => fn.reasonCode === 'later_call_cwd_mismatch');
+  assert.ok(finding);
+  assert.match(engine.renderFindingText(finding, 'ru').whatToCheck, /повторите команду [0-9]+/);
+  assert.match(engine.renderFindingText(finding, 'ru', 'Команда 1 · UI').whatToCheck, /повторите команду 1 · UI/);
+  assert.match(engine.renderFindingText(finding, 'ru', 'npm test').whatToCheck, /повторите npm test/);
+}
+
+console.log('62 checks passed (1 shipped tutorial + 16 baseline + 6 LoopNotch 0.2 + 3 LoopNotch 0.3 + 4 LoopNotch 0.3.1 + 5 LoopNotch 0.4.0 + 2 LoopNotch 0.4.1 + 4 LoopNotch 0.4.2 + 2 LoopNotch 0.5.0 + 6 LoopNotch 0.5.0 Codex review regressions + 2 LoopNotch 0.5.0 r3 evidence integrity + 1 LoopNotch 0.5.0 final handoff wording + 7 LoopNotch 0.6.0 compound-check hints + 3 LoopNotch 0.6.0 Claude cwd mismatch)');

@@ -24,6 +24,46 @@ export type GitMetadataSource = 'session_meta' | 'record' | 'git_command' | null
 
 export type SessionIdSource = 'explicit' | 'file_hash';
 
+export type UnlinkedCwdMismatchChronology = 'after_latest' | 'ambiguous';
+
+export interface UnconfirmedCwdMismatchCall {
+  agent: AgentName;
+  sessionId: string;
+  rawSessionId?: string | null;
+  sessionIdSource?: SessionIdSource;
+  fileHash?: string;
+  callId: string;
+  cwd: string;
+  cmd: string;
+  startedAt: number;
+  fileSlot: number;
+  callRef: string;
+  callOrder?: number;
+}
+
+export interface GroupCwdMismatchRef {
+  fileSlot: number;
+  callRef: string;
+  startedAt: number;
+  chronology: UnlinkedCwdMismatchChronology;
+}
+
+export interface GroupCwdMismatchInfo {
+  count: number;
+  chronology: UnlinkedCwdMismatchChronology;
+  refs: GroupCwdMismatchRef[];
+}
+
+export interface UnconfirmedCwdMismatchSafeRef {
+  fileSlot: number;
+  callRef: string;
+  startedAt: number;
+}
+
+export interface AnalyzeOptions {
+  cwdMismatchCalls?: readonly UnconfirmedCwdMismatchCall[];
+}
+
 export interface VerifiedCheckRef {
   groupKey: string;
   groupNumber: number;
@@ -42,6 +82,7 @@ export interface VerifiedCheckRef {
   recoveryBranchComparison?: BranchComparison | null;
   recoveryBranchMissingSide?: MissingBranchSide;
   ambiguousOrder?: boolean;
+  unlinkedCwdMismatch?: GroupCwdMismatchInfo | null;
 }
 
 export interface RunEvent {
@@ -117,6 +158,7 @@ export interface FileDiagnostic {
   eventCount: number;
   badLines: number;
   skippedCalls: number;
+  cwdMismatchCalls?: number;
   truncatedOutputs: number;
   unconfirmedExternalCalls: number;
   externalDispatchErrors?: number;
@@ -131,6 +173,8 @@ export interface ParseFileResult {
   fileHash: string;
   bad: number;
   skip: number;
+  cwdMismatchCalls?: number;
+  cwdMismatchCandidates?: UnconfirmedCwdMismatchCall[];
   unconfirmedExternalCalls: number;
   externalCandidates: ExternalRunCandidate[];
   format: string;
@@ -146,6 +190,7 @@ export interface ParseBatchResult {
   events: RunEvent[];
   diagnostics: FileDiagnostic[];
   externalCandidates: ExternalRunCandidate[];
+  cwdMismatchCandidates?: UnconfirmedCwdMismatchCall[];
   rejectedReason: string | null;
 }
 
@@ -192,6 +237,7 @@ export interface CheckAssessment {
   recoveryBranchMissingSide: MissingBranchSide;
   uncommittedCaveat: boolean;
   hasAmbiguousOrder?: boolean;
+  unlinkedCwdMismatch?: GroupCwdMismatchInfo | null;
 }
 
 export type CaseClassification =
@@ -255,6 +301,26 @@ export interface CommandGroup {
   hasTooLargeError: boolean;
   lastSuccessRun: RunEvent | null;
   projectLastVerifiedCheck: VerifiedCheckRef | null;
+  unlinkedCwdMismatch?: GroupCwdMismatchInfo | null;
+}
+
+export type CompoundCheckHintKind = 'cd_and_check';
+
+export interface CompoundCheckCandidate {
+  kind: CompoundCheckHintKind;
+}
+
+export interface CompoundCheckHint {
+  kind: CompoundCheckHintKind;
+  projectId: number;
+  groupNumber: number;
+  runIndex: number;
+  status: RunStatus;
+  startedAt: number;
+  completedAt: number | null;
+  fileSlot: number;
+  callRef: string;
+  resultRef: string | null;
 }
 
 export interface ProjectSummary {
@@ -269,6 +335,7 @@ export interface ProjectSummary {
   latestGitBranch: string | null;
   latestGitCommit: string | null;
   checks: CheckAssessment[];
+  compoundCheckHints: CompoundCheckHint[];
 }
 
 export interface AnalysisReport {
@@ -281,6 +348,8 @@ export interface AnalysisReport {
   duplicateCount: number;
   joinMode: boolean;
   overallStatus: 'has_repeats' | 'no_repeats' | 'no_commands' | 'empty';
+  unconfirmedCwdMismatchCount?: number;
+  unconfirmedCwdMismatchRefs?: UnconfirmedCwdMismatchSafeRef[];
 }
 
 export const LIMITS = {

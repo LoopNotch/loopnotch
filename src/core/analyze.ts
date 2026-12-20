@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+import { detectCompoundCheckHint } from './compoundCheck';
 import {
   applyGitStateTracking,
   isBranchInvalidatingEvent,
@@ -8,15 +9,22 @@ import {
   LIMITS,
   type AgentName,
   type AnalysisReport,
+  type AnalyzeOptions,
   type BranchComparison,
   type CaseClassification,
   type CheckAssessment,
   type CheckFreshness,
   type CommandGroup,
+  type CompoundCheckHint,
   type ErrorCluster,
+  type GroupCwdMismatchInfo,
+  type GroupCwdMismatchRef,
   type MissingBranchSide,
   type ProjectSummary,
   type RunEvent,
+  type UnconfirmedCwdMismatchCall,
+  type UnconfirmedCwdMismatchSafeRef,
+  type UnlinkedCwdMismatchChronology,
   type VerifiedCheckRef,
 } from './types';
 import { isVerificationCommand } from './verifyCmd';
@@ -54,7 +62,8 @@ function effectiveCheckSeverity(c: CheckAssessment): number {
     c.freshness === 'different_branch' ||
     (c.recoveryBranchComparison === 'unknown' &&
       (c.recoveryBranchMissingSide === 'pass' ||
-        c.recoveryBranchMissingSide === 'error'))
+        c.recoveryBranchMissingSide === 'error')) ||
+    (c.unlinkedCwdMismatch && c.unlinkedCwdMismatch.count > 0)
   ) {
     return 1;
   }
@@ -108,6 +117,13 @@ function compareEvents(a: RunEvent, b: RunEvent): number {
   const bComp = b.completedAt ?? Number.MAX_SAFE_INTEGER;
   if (aComp !== bComp) return aComp - bComp;
   return compareStableEventKey(a, b);
+}
+
+function hintOutcomeTime(h: CompoundCheckHint): number {
+  if (typeof h.completedAt === 'number' && Number.isFinite(h.completedAt)) {
+    return h.completedAt;
+  }
+  return typeof h.startedAt === 'number' && Number.isFinite(h.startedAt) ? h.startedAt : -Infinity;
 }
 
 function outcomeTime(e: RunEvent): number {
@@ -335,7 +351,79 @@ function resolveProjectGitState(scopeEvents: RunEvent[]): {
   return { latestGitBranch, latestGitCommit };
 }
 
-export function analyze(events: RunEvent[], join = false): AnalysisReport {
+function cloneCwdMismatchInfo(
+  info?: GroupCwdMismatchInfo | null
+): GroupCwdMismatchInfo | null | undefined {
+  if (info === undefined) return undefined;
+  if (info === null) return null;
+  return {
+    count: info.count,
+    chronology: info.chronology,
+    refs: info.refs.map((r) => ({ ...r })),
+  };
+}
+
+function isSameSessionAndFile(c: UnconfirmedCwdMismatchCall, r: RunEvent): boolean {
+  return (
+    c.sessionId !== '' &&
+    c.sessionId === r.sessionId &&
+    Boolean(c.fileHash) &&
+    c.fileHash === r.fileHash
+  );
+}
+
+function hasSameFileSequentialOrder(c: UnconfirmedCwdMismatchCall, r: RunEvent): boolean {
+  return (
+    isSameSessionAndFile(c, r) &&
+    typeof r.resultOrder === 'number' &&
+    Number.isFinite(r.resultOrder) &&
+    typeof c.callOrder === 'number' &&
+    Number.isFinite(c.callOrder) &&
+    r.resultOrder < c.callOrder
+  );
+}
+
+function isMismatchProvablyAfterRun(c: UnconfirmedCwdMismatchCall, r: RunEvent): boolean {
+  if (r.completedAt !== null && r.completedAt >= r.startedAt) {
+    return (
+      c.startedAt > r.completedAt ||
+      (c.startedAt === r.completedAt && hasSameFileSequentialOrder(c, r))
+    );
+  }
+  return c.startedAt >= r.startedAt && hasSameFileSequentialOrder(c, r);
+}
+
+function isMismatchProvablyBeforeRun(c: UnconfirmedCwdMismatchCall, r: RunEvent): boolean {
+  return c.startedAt < r.startedAt && !hasSameFileSequentialOrder(c, r);
+}
+
+function classifyMismatchAgainstRun(
+  c: UnconfirmedCwdMismatchCall,
+  r: RunEvent
+): 'after_latest' | 'before_latest' | 'ambiguous' {
+  if (isMismatchProvablyAfterRun(c, r)) return 'after_latest';
+  if (isMismatchProvablyBeforeRun(c, r)) return 'before_latest';
+  return 'ambiguous';
+}
+
+function compareMismatchCalls(
+  a: UnconfirmedCwdMismatchCall,
+  b: UnconfirmedCwdMismatchCall
+): number {
+  if (a.startedAt !== b.startedAt) return a.startedAt - b.startedAt;
+  if (a.fileSlot !== b.fileSlot) return a.fileSlot - b.fileSlot;
+  const orderDiff = compareOptionalOrder(a.callOrder, b.callOrder);
+  if (orderDiff !== 0) return orderDiff;
+  const refDiff = a.callRef.localeCompare(b.callRef);
+  if (refDiff !== 0) return refDiff;
+  return a.callId.localeCompare(b.callId);
+}
+
+export function analyze(
+  events: RunEvent[],
+  join = false,
+  options?: AnalyzeOptions
+): AnalysisReport {
   const sorted = events.map((e) => ({ ...e })).sort(compareEvents);
 
   const seen = new Set<string>();
@@ -357,6 +445,45 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
     }
     seen.add(dedupeKey);
     dedupedEvents.push(e);
+  }
+
+  const seenMismatch = new Set<string>();
+  const dedupedMismatches: UnconfirmedCwdMismatchCall[] = [];
+  for (const c of options?.cwdMismatchCalls ?? []) {
+    const dedupeKey = JSON.stringify([
+      c.agent,
+      c.sessionIdSource === 'explicit' ? c.sessionId : '',
+      c.callId || c.sessionId,
+      c.startedAt,
+      c.cmd,
+      c.cwd,
+    ]);
+    if (seen.has(dedupeKey) || seenMismatch.has(dedupeKey)) {
+      continue;
+    }
+    seenMismatch.add(dedupeKey);
+    dedupedMismatches.push(c);
+  }
+  dedupedMismatches.sort(compareMismatchCalls);
+
+  const unconfirmedCwdMismatchCount = dedupedMismatches.length;
+  const unconfirmedCwdMismatchRefs: UnconfirmedCwdMismatchSafeRef[] =
+    dedupedMismatches.map((c) => ({
+      fileSlot: c.fileSlot,
+      callRef: c.callRef,
+      startedAt: c.startedAt,
+    }));
+
+  const mismatchesByGroupKey = new Map<string, UnconfirmedCwdMismatchCall[]>();
+  for (const c of dedupedMismatches) {
+    const scope = join ? '*' : c.cwd || c.sessionId || `file:${c.fileSlot}`;
+    const groupKey = JSON.stringify([scope, c.cmd]);
+    let list = mismatchesByGroupKey.get(groupKey);
+    if (!list) {
+      list = [];
+      mismatchesByGroupKey.set(groupKey, list);
+    }
+    list.push(c);
   }
 
   applyGitStateTracking(dedupedEvents);
@@ -751,7 +878,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       }
     }
 
-    const { classification, priority } = hasAmbiguousOrder
+    const { classification, priority: basePriority } = hasAmbiguousOrder
       ? { classification: 'ambiguous_order' as CaseClassification, priority: 22 }
       : classifyGroup({
           runCount: runs.length,
@@ -762,6 +889,50 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
           distinctErrorCount,
           failCount,
         });
+
+    const candidateMismatches = mismatchesByGroupKey.get(bucket.key) ?? [];
+    const keptMismatchRefs: GroupCwdMismatchRef[] = [];
+    for (const c of candidateMismatches) {
+      let rel: 'after_latest' | 'before_latest' | 'ambiguous';
+      if (hasAmbiguousOrder) {
+        if (runs.every((r) => isMismatchProvablyAfterRun(c, r))) {
+          rel = 'after_latest';
+        } else if (runs.every((r) => isMismatchProvablyBeforeRun(c, r))) {
+          rel = 'before_latest';
+        } else {
+          rel = 'ambiguous';
+        }
+      } else {
+        rel = classifyMismatchAgainstRun(c, last);
+      }
+      if (rel === 'before_latest') {
+        continue;
+      }
+      keptMismatchRefs.push({
+        fileSlot: c.fileSlot,
+        callRef: c.callRef,
+        startedAt: c.startedAt,
+        chronology: rel,
+      });
+    }
+    const unlinkedCwdMismatch: GroupCwdMismatchInfo | null =
+      keptMismatchRefs.length > 0
+        ? {
+            count: keptMismatchRefs.length,
+            chronology: keptMismatchRefs.some((r) => r.chronology === 'after_latest')
+              ? ('after_latest' as UnlinkedCwdMismatchChronology)
+              : ('ambiguous' as UnlinkedCwdMismatchChronology),
+            refs: keptMismatchRefs,
+          }
+        : null;
+
+    const priority =
+      unlinkedCwdMismatch !== null &&
+      runs.length > 1 &&
+      last.status === 'ok' &&
+      basePriority > 42
+        ? 42
+        : basePriority;
 
     const isVerificationCheck = isVerificationCommand(bucket.cmd);
 
@@ -813,6 +984,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       hasTooLargeError,
       lastSuccessRun,
       projectLastVerifiedCheck: null,
+      unlinkedCwdMismatch,
     });
   }
 
@@ -877,6 +1049,9 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         if (g.hasAmbiguousOrder) {
           lastVerified.ambiguousOrder = true;
         }
+        if (g.unlinkedCwdMismatch) {
+          lastVerified.unlinkedCwdMismatch = cloneCwdMismatchInfo(g.unlinkedCwdMismatch);
+        }
       }
       checks.push({
         groupKey: g.key,
@@ -897,6 +1072,9 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
         recoveryBranchMissingSide: g.recoveryBranchMissingSide,
         uncommittedCaveat: true,
         ...(g.hasAmbiguousOrder ? { hasAmbiguousOrder: true } : {}),
+        ...(g.unlinkedCwdMismatch
+          ? { unlinkedCwdMismatch: cloneCwdMismatchInfo(g.unlinkedCwdMismatch) }
+          : {}),
       });
     }
 
@@ -907,6 +1085,39 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       const bOut = b.completedAt ?? b.startedAt;
       if (aOut !== bOut) return bOut - aOut;
       return a.groupNumber - b.groupNumber;
+    });
+
+    const compoundCheckHints: CompoundCheckHint[] = [];
+    for (const g of projectGroups) {
+      if (g.isVerificationCheck) {
+        continue;
+      }
+      const candidate = detectCompoundCheckHint(g.cmd);
+      if (!candidate) {
+        continue;
+      }
+      for (let runIndex = 0; runIndex < g.runs.length; runIndex++) {
+        const run = g.runs[runIndex]!;
+        compoundCheckHints.push({
+          kind: candidate.kind,
+          projectId,
+          groupNumber: g.number,
+          runIndex,
+          status: run.status,
+          startedAt: run.startedAt,
+          completedAt: run.completedAt,
+          fileSlot: run.fileSlot,
+          callRef: run.callRef,
+          resultRef: run.resultRef,
+        });
+      }
+    }
+    compoundCheckHints.sort((a, b) => {
+      const aOut = hintOutcomeTime(a);
+      const bOut = hintOutcomeTime(b);
+      if (aOut !== bOut) return bOut > aOut ? 1 : -1;
+      if (a.groupNumber !== b.groupNumber) return a.groupNumber - b.groupNumber;
+      return b.runIndex - a.runIndex;
     });
 
     projects.push({
@@ -923,6 +1134,7 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
       latestGitBranch,
       latestGitCommit,
       checks,
+      compoundCheckHints,
     });
   }
   projects.sort((a, b) => a.projectId - b.projectId);
@@ -942,6 +1154,8 @@ export function analyze(events: RunEvent[], join = false): AnalysisReport {
     duplicateCount,
     joinMode: join,
     overallStatus,
+    unconfirmedCwdMismatchCount,
+    unconfirmedCwdMismatchRefs,
   };
 }
 
@@ -969,6 +1183,23 @@ export function stripRawOutputsForUi(report: AnalysisReport): AnalysisReport {
       })),
       branches: [...g.branches],
       commits: [...g.commits],
+      ...(g.projectLastVerifiedCheck
+        ? {
+            projectLastVerifiedCheck: {
+              ...g.projectLastVerifiedCheck,
+              ...(g.projectLastVerifiedCheck.unlinkedCwdMismatch !== undefined
+                ? {
+                    unlinkedCwdMismatch: cloneCwdMismatchInfo(
+                      g.projectLastVerifiedCheck.unlinkedCwdMismatch
+                    ),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+      ...(g.unlinkedCwdMismatch !== undefined
+        ? { unlinkedCwdMismatch: cloneCwdMismatchInfo(g.unlinkedCwdMismatch) }
+        : {}),
     };
   });
 
@@ -977,7 +1208,37 @@ export function stripRawOutputsForUi(report: AnalysisReport): AnalysisReport {
     groups,
     projects: report.projects.map((p) => ({
       ...p,
-      checks: p.checks.map((c) => ({ ...c })),
+      ...(p.lastVerifiedCheck
+        ? {
+            lastVerifiedCheck: {
+              ...p.lastVerifiedCheck,
+              ...(p.lastVerifiedCheck.unlinkedCwdMismatch !== undefined
+                ? {
+                    unlinkedCwdMismatch: cloneCwdMismatchInfo(
+                      p.lastVerifiedCheck.unlinkedCwdMismatch
+                    ),
+                  }
+                : {}),
+            },
+          }
+        : {}),
+      checks: p.checks.map((c) => ({
+        ...c,
+        ...(c.unlinkedCwdMismatch !== undefined
+          ? { unlinkedCwdMismatch: cloneCwdMismatchInfo(c.unlinkedCwdMismatch) }
+          : {}),
+      })),
+      compoundCheckHints: (p.compoundCheckHints ?? []).map((h) => ({ ...h })),
     })),
+    ...(report.unconfirmedCwdMismatchCount !== undefined
+      ? { unconfirmedCwdMismatchCount: report.unconfirmedCwdMismatchCount }
+      : {}),
+    ...(report.unconfirmedCwdMismatchRefs !== undefined
+      ? {
+          unconfirmedCwdMismatchRefs: report.unconfirmedCwdMismatchRefs.map((r) => ({
+            ...r,
+          })),
+        }
+      : {}),
   };
 }

@@ -1,4 +1,4 @@
-LoopNotch 0.5.0
+LoopNotch 0.6.0
 
 Open LoopNotch.html in a desktop browser (works offline via file://).
 In the built-in Atlas demo, select the auth test and compare the first and last runs:
@@ -6,7 +6,10 @@ did the passing result on main confirm the fix on feat/auth-refresh?
 You can also switch to the fictional 2-task ccusage priority tutorial to see how
 optional session spend reorders two open checks without changing error classification.
 
-To try importing logs, choose Import logs and select all four files in examples/ together.
+Choose Import logs and select examples/05-agent-checks.jsonl alone.
+Look for the unlinked Claude Code reply (different folder) and the possible check
+in cd ui && npm test. The exit code belongs to the whole command.
+Clear the report before trying files 01–04 together to compare four formats.
 Optional ccusage 20.1.3 spend linking (Claude Code and Codex only; OpenCode and Antigravity
 keep regular log analysis without spend linking) uses a unified session JSON exported to a
 free filename:
@@ -21,8 +24,10 @@ project data in public issues.
 Также доступен вымышленный учебный сценарий с двумя открытыми задачами и ccusage,
 показывающий смену приоритета без изменения классификации ошибок.
 
-Чтобы проверить импорт журналов, нажмите «Импорт журналов» и выберите все четыре файла
-из examples/ вместе. Необязательная привязка расхода из ccusage 20.1.3 (только Claude Code
+Нажмите «Импорт журналов» и выберите только examples/05-agent-checks.jsonl.
+Найдите ответ Claude Code с другой папкой и возможную проверку в cd ui && npm test.
+Код выхода относится ко всей команде. Очистите отчёт и выберите файлы 01–04 вместе
+для сравнения четырёх форматов. Необязательная привязка расхода из ccusage 20.1.3 (только Claude Code
 и Codex; обычный анализ OpenCode и Antigravity работает как раньше) принимает единый
 JSON-отчёт, сохранённый под свободным именем файла:
   ccusage session --offline --json > ccusage-session.json
@@ -32,4 +37,4 @@ JSON-отчёт, сохранённый под свободным именем �
 
 LoopNotch · Mozilla Public License 2.0 (LICENSE)
 Repository / Репозиторий
-https://github.com/LoopNotch/loopnotch/tree/v0.5.0
+https://github.com/LoopNotch/loopnotch/tree/v0.6.0

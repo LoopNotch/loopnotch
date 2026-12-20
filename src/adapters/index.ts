@@ -10,6 +10,7 @@ import {
   type ParseBatchResult,
   type ParseFileResult,
   type RunEvent,
+  type UnconfirmedCwdMismatchCall,
 } from '../core/types';
 import { createAntigravityParser } from './antigravity';
 import { createClaudeParser } from './claude';
@@ -22,11 +23,16 @@ function getUnrecognizedFormatLabel(locale: AdapterLocale): string {
   return locale === 'en' ? 'Format not recognized' : 'Формат не распознан';
 }
 
+function pluralCallGenRu(n: number): string {
+  return n % 10 === 1 && n % 100 !== 11 ? 'вызова команды' : 'вызовов команд';
+}
+
 function buildReasons(params: {
   formats: AgentName[];
   eventCount: number;
   badLines: number;
   skippedCalls: number;
+  cwdMismatchCalls: number;
   truncatedOutputs: number;
   unconfirmedExternalCalls: number;
   externalDispatchErrors: number;
@@ -38,6 +44,7 @@ function buildReasons(params: {
     eventCount,
     badLines,
     skippedCalls,
+    cwdMismatchCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
     externalDispatchErrors,
@@ -45,6 +52,8 @@ function buildReasons(params: {
     locale,
   } = params;
   const reasons: string[] = [];
+  const otherSkipped = Math.max(0, skippedCalls - cwdMismatchCalls);
+  let emittedEmptyCwdMismatch = false;
 
   if (isEmpty) {
     reasons.push(locale === 'en' ? 'File is empty.' : 'Файл пуст.');
@@ -81,6 +90,13 @@ function buildReasons(params: {
             : `Формат распознан (${formats.join(', ')}): поддерживаемых команд оболочки не найдено; внешних запросов запуска без подтверждённого результата: ${unconfirmedExternalCalls} (квитанция о постановке в очередь не доказывает итог теста или рабочий каталог).`
         );
       }
+    } else if (cwdMismatchCalls > 0) {
+      emittedEmptyCwdMismatch = true;
+      reasons.push(
+        locale === 'en'
+          ? `Format recognized (${formats.join(', ')}): 0 confirmed shell commands paired — ${cwdMismatchCalls} command call(s) had differing working directories between request and result (not counted as confirmed runs).`
+          : `Формат распознан (${formats.join(', ')}): не удалось сопоставить ни одного вызова команды оболочки — у ${cwdMismatchCalls} ${pluralCallGenRu(cwdMismatchCalls)} различается рабочая папка между запросом и результатом (не засчитаны в подтверждённые запуски).`
+      );
     } else {
       reasons.push(
         locale === 'en'
@@ -121,12 +137,34 @@ function buildReasons(params: {
     );
   }
 
-  if (skippedCalls > 0) {
-    reasons.push(
-      locale === 'en'
-        ? `Skipped or incomplete command calls: ${skippedCalls}.`
-        : `Пропущенных или незавершённых вызовов команд: ${skippedCalls}.`
-    );
+  if (emittedEmptyCwdMismatch) {
+    if (otherSkipped > 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Other skipped or incomplete command calls: ${otherSkipped}.`
+          : `Других пропущенных или незавершённых вызовов команд: ${otherSkipped}.`
+      );
+    }
+  } else if (skippedCalls > 0) {
+    if (cwdMismatchCalls > 0 && otherSkipped === 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Command calls unpaired due to differing working directory between request and result: ${cwdMismatchCalls} (not counted as confirmed runs).`
+          : `Вызовов команд без сопоставления из-за разной рабочей папки у запроса и результата: ${cwdMismatchCalls} (не засчитаны в подтверждённые запуски).`
+      );
+    } else if (cwdMismatchCalls > 0 && otherSkipped > 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Skipped or incomplete command calls: ${skippedCalls}, including ${cwdMismatchCalls} unpaired due to differing working directory between request and result (not counted as confirmed runs).`
+          : `Пропущенных или незавершённых вызовов команд: ${skippedCalls}, из них не сопоставлено из-за разной рабочей папки у запроса и результата: ${cwdMismatchCalls} (не засчитаны в подтверждённые запуски).`
+      );
+    } else {
+      reasons.push(
+        locale === 'en'
+          ? `Skipped or incomplete command calls: ${skippedCalls}.`
+          : `Пропущенных или незавершённых вызовов команд: ${skippedCalls}.`
+      );
+    }
   }
 
   if (truncatedOutputs > 0) {
@@ -201,6 +239,7 @@ export function parseLogContent(
       eventCount: 0,
       badLines: 0,
       skippedCalls: 0,
+      cwdMismatchCalls: 0,
       truncatedOutputs: 0,
       unconfirmedExternalCalls: 0,
       externalDispatchErrors: 0,
@@ -218,6 +257,8 @@ export function parseLogContent(
       fileHash,
       bad: 0,
       skip: 0,
+      cwdMismatchCalls: 0,
+      cwdMismatchCandidates: [],
       unconfirmedExternalCalls: 0,
       externalCandidates: [],
       format: unrecognizedLabel,
@@ -239,6 +280,7 @@ export function parseLogContent(
       eventCount: 0,
       badLines: 0,
       skippedCalls: 0,
+      cwdMismatchCalls: 0,
       truncatedOutputs: 0,
       unconfirmedExternalCalls: 0,
       externalDispatchErrors: 0,
@@ -252,6 +294,8 @@ export function parseLogContent(
       fileHash,
       bad: 0,
       skip: 0,
+      cwdMismatchCalls: 0,
+      cwdMismatchCandidates: [],
       unconfirmedExternalCalls: 0,
       externalCandidates: [],
       format: unrecognizedLabel,
@@ -269,9 +313,11 @@ export function parseLogContent(
 
   const events: RunEvent[] = [];
   const externalCandidates: ExternalRunCandidate[] = [];
+  const cwdMismatchCandidates: UnconfirmedCwdMismatchCall[] = [];
   const formats: AgentName[] = [];
   let badLines = 0;
   let skippedCalls = 0;
+  let cwdMismatchCalls = 0;
   let truncatedOutputs = 0;
   let recognizedRecords = 0;
   let experimental = false;
@@ -332,10 +378,14 @@ export function parseLogContent(
       }
       events.push(...res.events);
       skippedCalls += res.skippedCalls;
+      cwdMismatchCalls += res.cwdMismatchCalls ?? 0;
       truncatedOutputs += res.truncatedOutputs;
       recognizedRecords += res.recognizedRecords ?? 0;
       if (res.externalCandidates) {
         externalCandidates.push(...res.externalCandidates);
+      }
+      if (res.cwdMismatchCandidates) {
+        cwdMismatchCandidates.push(...res.cwdMismatchCandidates);
       }
     }
   }
@@ -359,6 +409,7 @@ export function parseLogContent(
     eventCount: events.length,
     badLines,
     skippedCalls,
+    cwdMismatchCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
     externalDispatchErrors,
@@ -377,6 +428,7 @@ export function parseLogContent(
     eventCount: events.length,
     badLines,
     skippedCalls,
+    cwdMismatchCalls,
     truncatedOutputs,
     unconfirmedExternalCalls,
     externalDispatchErrors,
@@ -391,6 +443,8 @@ export function parseLogContent(
     fileHash,
     bad: badLines,
     skip: skippedCalls,
+    cwdMismatchCalls,
+    cwdMismatchCandidates,
     unconfirmedExternalCalls,
     externalCandidates,
     format: formatLabel,
@@ -407,6 +461,7 @@ export function parseBatch(
       events: [],
       diagnostics: [],
       externalCandidates: [],
+      cwdMismatchCandidates: [],
       rejectedReason:
         locale === 'en'
           ? `File limit exceeded: selected ${files.length}, maximum ${LIMITS.MAX_FILES} per import.`
@@ -423,6 +478,7 @@ export function parseBatch(
       events: [],
       diagnostics: [],
       externalCandidates: [],
+      cwdMismatchCandidates: [],
       rejectedReason:
         locale === 'en'
           ? 'Total batch size limit exceeded: maximum 96 MiB per import.'
@@ -432,6 +488,7 @@ export function parseBatch(
 
   const allEvents: RunEvent[] = [];
   const allExternalCandidates: ExternalRunCandidate[] = [];
+  const allCwdMismatchCandidates: UnconfirmedCwdMismatchCall[] = [];
   const diagnostics: FileDiagnostic[] = [];
   const seenHashes = new Set<string>();
 
@@ -454,6 +511,9 @@ export function parseBatch(
 
     allEvents.push(...result.events);
     allExternalCandidates.push(...result.externalCandidates);
+    if (result.cwdMismatchCandidates) {
+      allCwdMismatchCandidates.push(...result.cwdMismatchCandidates);
+    }
     diagnostics.push(result.diagnostic);
   }
 
@@ -461,6 +521,7 @@ export function parseBatch(
     events: allEvents,
     diagnostics,
     externalCandidates: allExternalCandidates,
+    cwdMismatchCandidates: allCwdMismatchCandidates,
     rejectedReason: null,
   };
 }

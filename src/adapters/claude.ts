@@ -13,6 +13,7 @@ import type {
   RunStatus,
   SessionIdSource,
   StatusReason,
+  UnconfirmedCwdMismatchCall,
 } from '../core/types';
 import {
   OBSERVED_EXTERNAL_RUN_TOOLS,
@@ -38,6 +39,12 @@ interface ClaudeSessionState {
   branchByCwd: Map<string, string | null>;
 }
 
+interface IncompatibleResultRef {
+  cwd: string;
+  lineNumber: number;
+  timestamp: number;
+}
+
 interface PendingBashEntry {
   kind: 'bash';
   callId: string;
@@ -53,6 +60,7 @@ interface PendingBashEntry {
   gitBranch: string | null;
   gitBranchExplicit: boolean;
   ambiguousCollision: boolean;
+  incompatibleResults: IncompatibleResultRef[];
 }
 
 interface PendingExternalEntry {
@@ -101,9 +109,24 @@ export function createClaudeParser(
 ): JsonlAdapterParser {
   const events: RunEvent[] = [];
   const pendingByKey = new Map<string, PendingEntry[]>();
+  const seenCallCwdsByKey = new Map<string, Set<string>>();
+  const orphanResultsByKey = new Map<string, IncompatibleResultRef[]>();
+  const cwdMismatchCandidates: UnconfirmedCwdMismatchCall[] = [];
   const seenExternalKeys = new Set<string>();
   const externalCandidates: ExternalRunCandidate[] = [];
   const sessionStates = new Map<string, ClaudeSessionState>();
+
+  const recordSeenCallCwd = (mapKey: string, cwd: string): void => {
+    if (!cwd) {
+      return;
+    }
+    let seen = seenCallCwdsByKey.get(mapKey);
+    if (!seen) {
+      seen = new Set<string>();
+      seenCallCwdsByKey.set(mapKey, seen);
+    }
+    seen.add(cwd);
+  };
 
   let detected = false;
   let currentSessionId = '';
@@ -242,7 +265,9 @@ export function createClaudeParser(
             explicitBranch ?? (state.branchByCwd.get(effectiveCwd) ?? null);
           const gitBranchExplicit = explicitBranch !== null;
 
-          pushPending(`${activeSessionId}\0${callId}`, {
+          const mapKey = `${activeSessionId}\0${callId}`;
+          recordSeenCallCwd(mapKey, effectiveCwd);
+          pushPending(mapKey, {
             kind: 'bash',
             callId,
             sessionId: activeSessionId,
@@ -257,6 +282,7 @@ export function createClaudeParser(
             gitBranch,
             gitBranchExplicit,
             ambiguousCollision: false,
+            incompatibleResults: [],
           });
           continue;
         }
@@ -300,7 +326,9 @@ export function createClaudeParser(
           }
           seenExternalKeys.add(dedupeKey);
 
-          pushPending(`${activeSessionId}\0${callId}`, {
+          const mapKey = `${activeSessionId}\0${callId}`;
+          recordSeenCallCwd(mapKey, effectiveCwd);
+          pushPending(mapKey, {
             kind: 'external',
             callId,
             toolName: item.name,
@@ -323,7 +351,9 @@ export function createClaudeParser(
           }
           const toolName = typeof item.name === 'string' ? item.name : '';
           const startedTs = parseTimestamp(record.timestamp);
-          pushPending(`${activeSessionId}\0${callId}`, {
+          const mapKey = `${activeSessionId}\0${callId}`;
+          recordSeenCallCwd(mapKey, effectiveCwd);
+          pushPending(mapKey, {
             kind: 'other',
             sessionId: activeSessionId,
             cwd: effectiveCwd,
@@ -341,17 +371,34 @@ export function createClaudeParser(
             continue;
           }
           const mapKey = `${activeSessionId}\0${toolUseId}`;
+          const explicitResultCwd = explicitCwd ?? '';
+          const resultTs = parseTimestamp(record.timestamp);
+          const resultRefEntry: IncompatibleResultRef = {
+            cwd: explicitResultCwd,
+            lineNumber,
+            timestamp: Number.isFinite(resultTs) ? resultTs : Number.NaN,
+          };
           const bucket = pendingByKey.get(mapKey);
           if (!bucket || bucket.length === 0) {
+            let orphans = orphanResultsByKey.get(mapKey);
+            if (!orphans) {
+              orphans = [];
+              orphanResultsByKey.set(mapKey, orphans);
+            }
+            orphans.push(resultRefEntry);
             continue;
           }
 
-          const explicitResultCwd = explicitCwd ?? '';
           const compatible = bucket.filter(
             (entry) =>
               !explicitResultCwd || !entry.cwd || entry.cwd === explicitResultCwd
           );
           if (compatible.length === 0) {
+            for (const entry of bucket) {
+              if (entry.kind === 'bash') {
+                entry.incompatibleResults.push(resultRefEntry);
+              }
+            }
             continue;
           }
           if (compatible.length > 1) {
@@ -372,6 +419,7 @@ export function createClaudeParser(
           }
           if (bucket.length === 0) {
             pendingByKey.delete(mapKey);
+            orphanResultsByKey.delete(mapKey);
           }
 
           if (entry.kind === 'other') {
@@ -508,7 +556,11 @@ export function createClaudeParser(
 
     finish(): AdapterStreamResult {
       let totalSkipped = skippedCalls;
-      for (const bucket of pendingByKey.values()) {
+      let cwdMismatchCalls = 0;
+      for (const [mapKey, bucket] of pendingByKey.entries()) {
+        const orphans = orphanResultsByKey.get(mapKey) ?? [];
+        const seenCwds = seenCallCwdsByKey.get(mapKey) ?? new Set<string>();
+        const hasPendingWildcard = bucket.some((e) => !e.cwd);
         for (const entry of bucket) {
           if (entry.kind === 'external') {
             externalCandidates.push(
@@ -562,16 +614,46 @@ export function createClaudeParser(
               events.push(ev);
             } else {
               totalSkipped++;
+              if (entry.cwd !== '' && !hasPendingWildcard) {
+                const allUnmatched = [...entry.incompatibleResults, ...orphans];
+                const hasCompatibleUnmatched = allUnmatched.some(
+                  (r) => !r.cwd || r.cwd === entry.cwd
+                );
+                const hasExclusiveIncompatible =
+                  !hasCompatibleUnmatched &&
+                  allUnmatched.some((r) => r.cwd !== '' && !seenCwds.has(r.cwd));
+                if (hasExclusiveIncompatible) {
+                  cwdMismatchCalls++;
+                  cwdMismatchCandidates.push({
+                    agent: 'Claude Code',
+                    sessionId: `Claude Code/${entry.sessionId}`,
+                    rawSessionId: entry.rawSessionId,
+                    sessionIdSource: entry.sessionIdSource,
+                    fileHash,
+                    callId: entry.callId,
+                    cwd: entry.cwd,
+                    cmd: entry.cmd,
+                    startedAt: entry.startedAt,
+                    fileSlot: slot,
+                    callRef: entry.callRef,
+                    callOrder: entry.callOrder,
+                  });
+                }
+              }
             }
           }
         }
       }
       pendingByKey.clear();
+      orphanResultsByKey.clear();
+      seenCallCwdsByKey.clear();
       return {
         detected,
         experimental: false,
         events,
         skippedCalls: totalSkipped,
+        cwdMismatchCalls,
+        cwdMismatchCandidates,
         truncatedOutputs,
         externalCandidates,
         recognizedRecords,

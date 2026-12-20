@@ -14,6 +14,7 @@ import {
   formatRuns,
   formatSessions,
   getCaseSafeTitle,
+  hasUnlinkedCwdMismatch,
   isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
   type CaseFilterId,
@@ -243,8 +244,10 @@ export function CaseList({
               const isCrossBranch =
                 group.classification === 'cross_branch_unconfirmed';
               const isUnknownBranch = isUnconfirmedRecoveryBranch(group);
+              const isCwdMismatchOnOk =
+                group.last.status === 'ok' && hasUnlinkedCwdMismatch(group);
               const isWarningState =
-                isAmbiguousOrder || isCrossBranch || isUnknownBranch;
+                isAmbiguousOrder || isCrossBranch || isUnknownBranch || isCwdMismatchOnOk;
               const safeTitle = getCaseSafeTitle(
                 group,
                 customLabels[group.key] ?? '',
@@ -285,7 +288,11 @@ export function CaseList({
                           ? dict.classifications.cross_branch_unconfirmed
                           : isUnknownBranch
                             ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-                            : dict.statuses[group.last.status]
+                            : isCwdMismatchOnOk
+                              ? group.unlinkedCwdMismatch?.chronology === 'after_latest'
+                                ? dict.caseDetail.cwdMismatchPriorPassVerdict
+                                : dict.caseDetail.cwdMismatchAmbiguousVerdict
+                              : dict.statuses[group.last.status]
                     }
                   >
                     {isWarningState ? (

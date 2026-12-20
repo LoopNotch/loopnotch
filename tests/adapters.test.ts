@@ -2302,3 +2302,275 @@ describe('Codex review 0.5.0 regression tests', () => {
     expect(parseLogContent(agZero, 1, 'ag-0.jsonl').events[0]?.statusReason).toBe('exit_zero');
   });
 });
+
+describe('Claude Code Bash cwd mismatch regression tests', () => {
+  const bashUseLine = (
+    sessionId: string,
+    cwd: string,
+    id: string,
+    command: string,
+    ts: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    JSON.stringify({
+      sessionId,
+      type: 'assistant',
+      ...(cwd !== '' ? { cwd } : {}),
+      timestamp: ts,
+      message: {
+        content: [{ type: 'tool_use', name: 'Bash', id, input: { command } }],
+      },
+      ...extra,
+    });
+
+  const extUseLine = (
+    sessionId: string,
+    cwd: string,
+    id: string,
+    command: string[],
+    ts: string
+  ) =>
+    JSON.stringify({
+      sessionId,
+      type: 'assistant',
+      ...(cwd !== '' ? { cwd } : {}),
+      timestamp: ts,
+      message: {
+        content: [{ type: 'tool_use', name: 'mcp__pilot__run', id, input: { command, cwd: 'sub' } }],
+      },
+    });
+
+  const readUseLine = (sessionId: string, cwd: string, id: string, ts: string) =>
+    JSON.stringify({
+      sessionId,
+      type: 'assistant',
+      ...(cwd !== '' ? { cwd } : {}),
+      timestamp: ts,
+      message: {
+        content: [{ type: 'tool_use', name: 'Read', id, input: { file_path: '/f.txt' } }],
+      },
+    });
+
+  const resultLine = (
+    sessionId: string,
+    cwd: string,
+    toolUseId: string,
+    isError: boolean,
+    content: string,
+    ts: string
+  ) =>
+    JSON.stringify({
+      sessionId,
+      type: 'user',
+      ...(cwd !== '' ? { cwd } : {}),
+      timestamp: ts,
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: toolUseId, is_error: isError, content }],
+      },
+    });
+
+  it('matches control.jsonl and isolates mismatch.jsonl without merging different cwds', () => {
+    const controlRaw = [
+      bashUseLine('demo', '/project', 'a', 'npm test', '2026-01-01T01:01:01.000Z'),
+      resultLine('demo', '/project', 'a', false, 'ok', '2026-01-01T01:01:02.000Z'),
+      bashUseLine('demo', '/project', 'b', 'npm test', '2026-01-01T01:01:03.000Z'),
+      resultLine('demo', '/project', 'b', true, 'error', '2026-01-01T01:01:04.000Z'),
+    ].join('\n');
+    const controlRes = parseLogContent(controlRaw, 1, 'control.jsonl', 0, 'ru');
+    expect(controlRes.diagnostic.status).toBe('ok');
+    expect(controlRes.events).toHaveLength(2);
+    expect(controlRes.skip).toBe(0);
+    expect(controlRes.cwdMismatchCalls).toBe(0);
+    expect(controlRes.cwdMismatchCandidates).toEqual([]);
+
+    const mismatchRaw = [
+      bashUseLine('demo', '/project', 'a', 'npm test', '2026-01-01T01:01:01.000Z'),
+      resultLine('demo', '/project', 'a', false, 'ok', '2026-01-01T01:01:02.000Z'),
+      bashUseLine('demo', '/project', 'b', 'npm test', '2026-01-01T01:01:03.000Z'),
+      resultLine('demo', '/elsewhere', 'b', true, 'error', '2026-01-01T01:01:04.000Z'),
+    ].join('\n');
+    const mismatchRu = parseLogContent(mismatchRaw, 1, 'mismatch.jsonl', 0, 'ru');
+    expect(mismatchRu.diagnostic.status).toBe('partial');
+    expect(mismatchRu.events).toHaveLength(1);
+    expect(mismatchRu.events[0]).toMatchObject({ ok: true, cwd: '/project', callRef: 'Строка 1' });
+    expect(mismatchRu.skip).toBe(1);
+    expect(mismatchRu.cwdMismatchCalls).toBe(1);
+    expect(mismatchRu.diagnostic.cwdMismatchCalls).toBe(1);
+    expect(mismatchRu.cwdMismatchCandidates).toHaveLength(1);
+    expect(mismatchRu.cwdMismatchCandidates![0]).toMatchObject({
+      agent: 'Claude Code',
+      sessionId: 'Claude Code/demo',
+      callId: 'b',
+      cwd: '/project',
+      cmd: 'npm test',
+      fileSlot: 1,
+      callRef: 'Строка 3',
+      callOrder: 3,
+    });
+    expect(mismatchRu.diagnostic.reasons.join(' ')).toContain('разной рабочей папки');
+    expect(mismatchRu.diagnostic.reasons.join(' ')).not.toMatch(/потерянн\w*\s+тест/i);
+
+    const mismatchEn = parseLogContent(mismatchRaw, 1, 'mismatch.jsonl', 0, 'en');
+    expect(mismatchEn.diagnostic.reasons.join(' ')).toContain('differing working directory');
+    expect(mismatchEn.diagnostic.reasons.join(' ')).not.toMatch(/lost\s+test/i);
+  });
+
+  it('handles late compatible result, other session, and sequential callId reuse without false mismatches', () => {
+    // Late compatible result resolves pending call -> 0 skip, 0 mismatch
+    const lateCompat = [
+      bashUseLine('s1', '/A', 'c1', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/B', 'c1', true, 'wrong dir error', '2026-01-01T01:01:02Z'),
+      resultLine('s1', '/A', 'c1', false, 'right dir ok', '2026-01-01T01:01:03Z'),
+    ].join('\n');
+    const lateRes = parseLogContent(lateCompat, 1, 'late.jsonl');
+    expect(lateRes.events).toHaveLength(1);
+    expect(lateRes.events[0]).toMatchObject({ ok: true, cwd: '/A', output: 'right dir ok' });
+    expect(lateRes.skip).toBe(0);
+    expect(lateRes.cwdMismatchCalls).toBe(0);
+
+    // Other session with same callId & different cwd -> plain unpaired skip, NOT cwd mismatch
+    const otherSession = [
+      bashUseLine('s1', '/A', 'c1', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s2', '/B', 'c1', true, 'other sess', '2026-01-01T01:01:02Z'),
+    ].join('\n');
+    const otherRes = parseLogContent(otherSession, 1, 'other.jsonl');
+    expect(otherRes.events).toHaveLength(0);
+    expect(otherRes.skip).toBe(1);
+    expect(otherRes.cwdMismatchCalls).toBe(0);
+
+    // Sequential reuse: success then mismatch
+    const reuseMismatch = [
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/A', 'x', false, 'ok', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:03Z'),
+      resultLine('s1', '/B', 'x', true, 'err', '2026-01-01T01:01:04Z'),
+    ].join('\n');
+    const rmRes = parseLogContent(reuseMismatch, 1, 'reuse-mismatch.jsonl');
+    expect(rmRes.events).toHaveLength(1);
+    expect(rmRes.skip).toBe(1);
+    expect(rmRes.cwdMismatchCalls).toBe(1);
+
+    // Sequential reuse: success then plain unpaired (no false mismatch)
+    const reuseUnpaired = [
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/A', 'x', false, 'ok', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:03Z'),
+    ].join('\n');
+    const ruRes = parseLogContent(reuseUnpaired, 1, 'reuse-unpaired.jsonl');
+    expect(ruRes.events).toHaveLength(1);
+    expect(ruRes.skip).toBe(1);
+    expect(ruRes.cwdMismatchCalls).toBe(0);
+
+    // Sequential reuse: success + dup result + reused ID in other dir (no false mismatch)
+    const reuseDupOtherDir = [
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/A', 'x', false, 'ok', '2026-01-01T01:01:02Z'),
+      resultLine('s1', '/A', 'x', false, 'ok', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/B', 'x', 'npm test', '2026-01-01T01:01:03Z'),
+    ].join('\n');
+    const rdRes = parseLogContent(reuseDupOtherDir, 1, 'reuse-dup.jsonl');
+    expect(rdRes.events).toHaveLength(1);
+    expect(rdRes.skip).toBe(1);
+    expect(rdRes.cwdMismatchCalls).toBe(0);
+
+    // Late compatible result then reused ID unpaired (no false mismatch)
+    const lateThenUnpaired = [
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/B', 'x', true, 'err', '2026-01-01T01:01:02Z'),
+      resultLine('s1', '/A', 'x', false, 'ok', '2026-01-01T01:01:03Z'),
+      bashUseLine('s1', '/A', 'x', 'npm test', '2026-01-01T01:01:04Z'),
+    ].join('\n');
+    const ltuRes = parseLogContent(lateThenUnpaired, 1, 'late-unpaired.jsonl');
+    expect(ltuRes.events).toHaveLength(1);
+    expect(ltuRes.skip).toBe(1);
+    expect(ltuRes.cwdMismatchCalls).toBe(0);
+  });
+
+  it('handles competing directories and reordered records cleanly without false mismatches or merging', () => {
+    // Competing dirs: [Bash(/A), Ext(/B), Result(/B)] and Read(/B) -> no false mismatch for /A
+    for (const otherKind of ['ext', 'bash', 'read'] as const) {
+      const forward = [
+        bashUseLine('s1', '/A', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+        otherKind === 'ext'
+          ? extUseLine('s1', '/B', 'k', ['npm', 'test'], '2026-01-01T01:01:01Z')
+          : otherKind === 'bash'
+            ? bashUseLine('s1', '/B', 'k', 'echo B', '2026-01-01T01:01:01Z')
+            : readUseLine('s1', '/B', 'k', '2026-01-01T01:01:01Z'),
+        resultLine('s1', '/B', 'k', false, 'ok B', '2026-01-01T01:01:02Z'),
+      ].join('\n');
+      const fRes = parseLogContent(forward, 1, `comp-fwd-${otherKind}.jsonl`);
+      expect(fRes.cwdMismatchCalls, `fwd ${otherKind}`).toBe(0);
+
+      const reordered = [
+        bashUseLine('s1', '/A', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+        resultLine('s1', '/B', 'k', false, 'ok B', '2026-01-01T01:01:02Z'),
+        otherKind === 'ext'
+          ? extUseLine('s1', '/B', 'k', ['npm', 'test'], '2026-01-01T01:01:01Z')
+          : otherKind === 'bash'
+            ? bashUseLine('s1', '/B', 'k', 'echo B', '2026-01-01T01:01:01Z')
+            : readUseLine('s1', '/B', 'k', '2026-01-01T01:01:01Z'),
+      ].join('\n');
+      const rRes = parseLogContent(reordered, 1, `comp-reord-${otherKind}.jsonl`);
+      expect(rRes.cwdMismatchCalls, `reordered ${otherKind}`).toBe(0);
+    }
+
+    // [Bash(/A), Bash(/B), Result(/C)] -> isolated, never merged
+    const abc = [
+      bashUseLine('s1', '/A', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+      bashUseLine('s1', '/B', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/C', 'k', true, 'err C', '2026-01-01T01:01:02Z'),
+    ].join('\n');
+    const abcRes = parseLogContent(abc, 1, 'abc.jsonl');
+    expect(abcRes.events).toHaveLength(0);
+    expect(abcRes.skip).toBe(2);
+    expect(abcRes.cwdMismatchCalls).toBe(2);
+
+    // Reordered: [result(/elsewhere), use(/project)] -> detected as mismatch
+    const reordMismatch = [
+      resultLine('s1', '/elsewhere', 'k', true, 'err', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/project', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+    ].join('\n');
+    const rm = parseLogContent(reordMismatch, 1, 'reord-mismatch.jsonl');
+    expect(rm.events).toHaveLength(0);
+    expect(rm.skip).toBe(1);
+    expect(rm.cwdMismatchCalls).toBe(1);
+
+    // Reordered: [result(/project), use(/project)] -> NOT cwdMismatch
+    const reordSame = [
+      resultLine('s1', '/project', 'k', false, 'ok', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/project', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+    ].join('\n');
+    expect(parseLogContent(reordSame, 1, 'reord-same.jsonl').cwdMismatchCalls).toBe(0);
+
+    // Reordered: [result(/elsewhere), result(/project), use(/project)] -> NOT cwdMismatch
+    const reordBoth = [
+      resultLine('s1', '/elsewhere', 'k', true, 'err', '2026-01-01T01:01:02Z'),
+      resultLine('s1', '/project', 'k', false, 'ok', '2026-01-01T01:01:02Z'),
+      bashUseLine('s1', '/project', 'k', 'npm test', '2026-01-01T01:01:01Z'),
+    ].join('\n');
+    expect(parseLogContent(reordBoth, 1, 'reord-both.jsonl').cwdMismatchCalls).toBe(0);
+  });
+
+  it('prevents double counting, reports empty all-mismatch diagnostics, and avoids calling non-verifiers lost tests', () => {
+    // 1 pending Bash + 2 incompatible results + duplicate tool_use -> skippedCalls=1, cwdMismatchCalls=1
+    const dupAndMulti = [
+      bashUseLine('s1', '/project', 'dup', 'echo hi', '2026-01-01T01:01:01Z'),
+      bashUseLine('s1', '/project', 'dup', 'echo hi', '2026-01-01T01:01:01Z'),
+      resultLine('s1', '/other1', 'dup', true, 'e1', '2026-01-01T01:01:02Z'),
+      resultLine('s1', '/other2', 'dup', true, 'e2', '2026-01-01T01:01:03Z'),
+    ].join('\n');
+    const dmRu = parseLogContent(dupAndMulti, 1, 'only-mismatch.jsonl', 0, 'ru');
+    expect(dmRu.diagnostic.status).toBe('no_commands');
+    expect(dmRu.events).toHaveLength(0);
+    expect(dmRu.skip).toBe(1);
+    expect(dmRu.cwdMismatchCalls).toBe(1);
+    expect(dmRu.diagnostic.reasons).toHaveLength(1);
+    expect(dmRu.diagnostic.reasons[0]).toContain('не удалось сопоставить ни одного вызова команды оболочки');
+    expect(dmRu.diagnostic.reasons[0]).not.toMatch(/потерянн\w*\s+тест/i);
+
+    const dmEn = parseLogContent(dupAndMulti, 1, 'only-mismatch.jsonl', 0, 'en');
+    expect(dmEn.diagnostic.reasons).toHaveLength(1);
+    expect(dmEn.diagnostic.reasons[0]).toContain('0 confirmed shell commands paired');
+    expect(dmEn.diagnostic.reasons[0]).not.toMatch(/lost\s+test/i);
+  });
+});

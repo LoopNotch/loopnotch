@@ -10,6 +10,7 @@ export type {
   HandoffSelectionState,
   SafeCaseFact,
   SafeCheckRow,
+  SafeCompoundCheckHintSummary,
   SafeErrorClusterFact,
   SafeVerifiedCheckFact,
   SecretCategory,
@@ -27,5 +28,6 @@ export {
   sanitizeAgentName,
   toSafeCaseFact,
   toSafeCheckRow,
+  toSafeCompoundCheckHintSummary,
   toSafeVerifiedCheckFact,
 } from './safeView';

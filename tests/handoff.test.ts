@@ -1258,3 +1258,178 @@ describe('handoff safety, selection, templates, draftStore, and clipboard', () =
     }
   });
 });
+
+describe('Claude Code Bash cwd mismatch safe handoff', () => {
+  it('states uncertainty across all 3 presets and RU/EN without leaking paths, commands, or outputs', () => {
+    const raw = [
+      JSON.stringify({
+        sessionId: 'CANARY_SESS_99',
+        type: 'assistant',
+        cwd: '/CANARY_PROJ_A',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'a', input: { command: 'npm test -- --canary=SECRET1' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'CANARY_SESS_99',
+        type: 'user',
+        cwd: '/CANARY_PROJ_A',
+        timestamp: '2026-01-01T01:01:02.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'CANARY_OK' }] },
+      }),
+      JSON.stringify({
+        sessionId: 'CANARY_SESS_99',
+        type: 'assistant',
+        cwd: '/CANARY_PROJ_A',
+        timestamp: '2026-01-01T01:01:03.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'b', input: { command: 'npm test -- --canary=SECRET1' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'CANARY_SESS_99',
+        type: 'user',
+        cwd: '/CANARY_PROJ_B',
+        timestamp: '2026-01-01T01:01:04.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'CANARY_ERR' }] },
+      }),
+      // Unrelated clean command in a separate project
+      JSON.stringify({
+        sessionId: 'OTHER_SESS',
+        type: 'assistant',
+        cwd: '/CLEAN_PROJ',
+        timestamp: '2026-01-01T01:02:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'c', input: { command: 'npm run build' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 'OTHER_SESS',
+        type: 'user',
+        cwd: '/CLEAN_PROJ',
+        timestamp: '2026-01-01T01:02:02.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'c', is_error: false, content: 'built' }] },
+      }),
+    ].join('\n');
+
+    const parsed = parseLogContent(raw, 1, 'mismatch.jsonl');
+    const report = analyze(parsed.events, false, { cwdMismatchCalls: parsed.cwdMismatchCandidates });
+    const affected = report.groups.find((g) => g.unlinkedCwdMismatch !== null)!;
+    const clean = report.groups.find((g) => g.scope === '/CLEAN_PROJ')!;
+    const sel = getDefaultSelection(report, affected.projectId);
+    expect(sel.selectedGroupKeys).toEqual([affected.key]);
+
+    for (const preset of ['brief', 'checklist', 'continuation_prompt'] as const) {
+      for (const locale of ['ru', 'en'] as const) {
+        const caseText = buildCaseHandoff(affected, preset, { locale }).text;
+        const repText = buildReportHandoff(report, sel, preset, { locale }).text;
+        for (const text of [caseText, repText]) {
+          expect(text).not.toContain('CANARY_');
+          expect(text).not.toContain('SECRET1');
+          expect(text).not.toContain('npm test');
+          expect(text).not.toContain('..');
+          if (locale === 'ru') {
+            expect(text.toLowerCase()).toContain('другой рабочей папк');
+            expect(text.toLowerCase()).not.toContain('неизвестным или отменённым статусом');
+            expect(text.toLowerCase()).not.toContain('незавершённых, отменённых или усечённых');
+          } else {
+            expect(text.toLowerCase()).toContain('different working directory');
+            expect(text.toLowerCase()).not.toContain('unknown or canceled status');
+            expect(text.toLowerCase()).not.toContain('unfinished, canceled, or truncated');
+          }
+        }
+        // Unrelated project must NOT carry any mismatch warning
+        const cleanText = buildCaseHandoff(clean, preset, { locale }).text;
+        expect(cleanText.toLowerCase()).not.toContain('другой рабочей папк');
+        expect(cleanText.toLowerCase()).not.toContain('different working directory');
+      }
+    }
+  });
+
+  it('uses command wording for non-verification commands and singular RU grammar for 1 ambiguous call', () => {
+    const rawLaterNonCheck = [
+      JSON.stringify({
+        sessionId: 's-noncheck',
+        type: 'assistant',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'a', input: { command: 'cat README.md' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-noncheck',
+        type: 'user',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:02.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'hello' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-noncheck',
+        type: 'assistant',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:03.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'b', input: { command: 'cat README.md' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-noncheck',
+        type: 'user',
+        cwd: '/work/other',
+        timestamp: '2026-01-01T01:01:04.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'missing' }] },
+      }),
+    ].join('\n');
+
+    const parsedLater = parseLogContent(rawLaterNonCheck, 1, 'noncheck.jsonl');
+    const reportLater = analyze(parsedLater.events, false, {
+      cwdMismatchCalls: parsedLater.cwdMismatchCandidates,
+    });
+    const grpLater = reportLater.groups[0]!;
+    expect(grpLater.isVerificationCheck).toBe(false);
+
+    for (const preset of ['checklist', 'continuation_prompt'] as const) {
+      const ruText = buildCaseHandoff(grpLater, preset, { locale: 'ru' }).text;
+      const enText = buildCaseHandoff(grpLater, preset, { locale: 'en' }).text;
+      expect(ruText.toLowerCase()).toContain('позже запрошена та же команда');
+      expect(ruText.toLowerCase()).not.toContain('та же проверка');
+      expect(ruText.toLowerCase()).not.toContain('потерянн');
+      expect(enText.toLowerCase()).toContain('same command requested later');
+      expect(enText.toLowerCase()).not.toContain('same check');
+      expect(enText.toLowerCase()).not.toContain('lost test');
+    }
+
+    const rawAmbiguous = [
+      JSON.stringify({
+        sessionId: 's-ambig',
+        type: 'assistant',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'a', input: { command: 'npm test' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-ambig',
+        type: 'user',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'a', is_error: false, content: 'ok' }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-ambig-2',
+        type: 'assistant',
+        cwd: '/work/proj',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_use', name: 'Bash', id: 'b', input: { command: 'npm test' } }] },
+      }),
+      JSON.stringify({
+        sessionId: 's-ambig-2',
+        type: 'user',
+        cwd: '/work/other',
+        timestamp: '2026-01-01T01:01:01.000Z',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: 'err' }] },
+      }),
+    ].join('\n');
+
+    const parsedAmbig = parseLogContent(rawAmbiguous, 1, 'ambig.jsonl');
+    const reportAmbig = analyze(parsedAmbig.events, false, {
+      cwdMismatchCalls: parsedAmbig.cwdMismatchCandidates,
+    });
+    const grpAmbig = reportAmbig.groups[0]!;
+    expect(grpAmbig.unlinkedCwdMismatch?.chronology).toBe('ambiguous');
+    const ruAmbig = buildCaseHandoff(grpAmbig, 'brief', { locale: 'ru' }).text;
+    expect(ruAmbig).toContain('зафиксирован 1 несопоставленный запрос');
+    expect(ruAmbig).not.toContain('1 несопоставленных запрос');
+  });
+});

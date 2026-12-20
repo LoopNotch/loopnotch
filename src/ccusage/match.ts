@@ -489,6 +489,9 @@ export function isOpenVerificationGroup(group: CommandGroup): boolean {
   ) {
     return true;
   }
+  if (group.unlinkedCwdMismatch && group.unlinkedCwdMismatch.count > 0) {
+    return true;
+  }
   return false;
 }
 

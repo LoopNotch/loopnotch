@@ -18,6 +18,7 @@ import {
   sortGroupsWithCcusage,
 } from './ccusage/index';
 import { analyze, isProvablyAfter, stripRawOutputsForUi } from './core/analyze';
+import { detectCompoundCheckHint, isCompoundCheckHint } from './core/compoundCheck';
 import {
   deduplicateExternalCandidates,
   evaluateReviewFindings,
@@ -25,7 +26,13 @@ import {
   renderFindingText,
   selectTopNextAction,
 } from './core/findings';
-import type { AgentName, RunEvent, RunStatus, StatusReason } from './core/types';
+import type {
+  AgentName,
+  AnalyzeOptions,
+  RunEvent,
+  RunStatus,
+  StatusReason,
+} from './core/types';
 import { isVerificationCommand } from './core/verifyCmd';
 import { createAtlasDemoEvents, createPriorityTutorialDemo } from './demo/sampleData';
 import {
@@ -38,6 +45,7 @@ import {
   detectSecrets,
   generateHandoffText,
   getDefaultSelection,
+  toSafeCompoundCheckHintSummary,
 } from './handoff/index';
 
 export {
@@ -55,6 +63,7 @@ export {
   createPriorityTutorialDemo,
   deduplicateExternalCandidates,
   detectCcusageCandidate,
+  detectCompoundCheckHint,
   detectSecrets,
   evaluateReviewFindings,
   FINDINGS_RULE_VERSION,
@@ -62,6 +71,7 @@ export {
   formatUsd,
   generateHandoffText,
   getDefaultSelection,
+  isCompoundCheckHint,
   isOpenVerificationGroup,
   isProvablyAfter,
   isVerificationCommand,
@@ -78,6 +88,7 @@ export {
   selectTopNextAction,
   sortGroupsWithCcusage,
   stripRawOutputsForUi,
+  toSafeCompoundCheckHintSummary,
 };
 
 export type CompatEvent = RunEvent & {
@@ -179,6 +190,8 @@ export function parse(raw: string, slot = 1) {
     events: res.events.map(toCompatEvent),
     bad: res.bad,
     skip: res.skip,
+    cwdMismatchCalls: res.cwdMismatchCalls ?? 0,
+    cwdMismatchCandidates: res.cwdMismatchCandidates ?? [],
     format: res.format,
     diagnostic: res.diagnostic,
     fileHash: res.fileHash,
@@ -188,10 +201,11 @@ export function parse(raw: string, slot = 1) {
 /** Compatibility wrapper for the original Tests.cjs analyze(events, join) contract. */
 export function analyzeCompat(
   events: Array<Partial<CompatEvent> & { cmd: string; t: number }>,
-  join = false
+  join = false,
+  options?: AnalyzeOptions
 ) {
   const normalized = events.map(fromCompatEvent);
-  const report = analyze(normalized, join);
+  const report = analyze(normalized, join, options);
   return {
     values: report.groups,
     dup: report.duplicateCount,

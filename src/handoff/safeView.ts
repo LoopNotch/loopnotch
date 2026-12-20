@@ -5,6 +5,7 @@ import {
   type CaseClassification,
   type CheckAssessment,
   type CommandGroup,
+  type CompoundCheckHint,
   type VerifiedCheckRef,
 } from '../core/types';
 import type { Locale } from '../i18n/index';
@@ -12,6 +13,7 @@ import type {
   HandoffCaseBadge,
   SafeCaseFact,
   SafeCheckRow,
+  SafeCompoundCheckHintSummary,
   SafeErrorClusterFact,
   SafeVerifiedCheckFact,
 } from './types';
@@ -134,6 +136,9 @@ export function toSafeCaseFact(
     hasTruncatedError: group.hasTruncatedError,
     hasEmptyError: group.hasEmptyError,
     hasTooLargeError: group.hasTooLargeError ?? false,
+    unlinkedCwdMismatchCount: group.unlinkedCwdMismatch?.count ?? 0,
+    unlinkedCwdMismatchChronology: group.unlinkedCwdMismatch?.chronology ?? null,
+    isVerificationCheck: group.isVerificationCheck,
   };
 }
 
@@ -155,6 +160,9 @@ export function toSafeVerifiedCheckFact(
     recoveryBranchComparison: check.recoveryBranchComparison ?? null,
     recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
     ...(check.ambiguousOrder ? { ambiguousOrder: true } : {}),
+    ...(check.unlinkedCwdMismatch
+      ? { unlinkedCwdMismatchChronology: check.unlinkedCwdMismatch.chronology }
+      : {}),
   };
 }
 
@@ -182,5 +190,41 @@ export function toSafeCheckRow(
     recoveryBranchMissingSide: check.recoveryBranchMissingSide ?? null,
     uncommittedCaveat: check.uncommittedCaveat,
     hasAmbiguousOrder: Boolean(check.hasAmbiguousOrder),
+    unlinkedCwdMismatchCount: check.unlinkedCwdMismatch?.count ?? 0,
+    unlinkedCwdMismatchChronology: check.unlinkedCwdMismatch?.chronology ?? null,
+  };
+}
+
+export function toSafeCompoundCheckHintSummary(
+  hints: readonly CompoundCheckHint[],
+  customLabels?: Record<string, string>,
+  groupKeyByNumber?: ReadonlyMap<number, string>,
+  locale: Locale = 'ru'
+): SafeCompoundCheckHintSummary | null {
+  if (hints.length === 0) {
+    return null;
+  }
+
+  let canceledCount = 0;
+  const commandNumberSet = new Set<number>();
+  for (const h of hints) {
+    if (h.status === 'canceled') {
+      canceledCount++;
+    }
+    commandNumberSet.add(h.groupNumber);
+  }
+
+  const commandNumbers = [...commandNumberSet].sort((a, b) => a - b);
+  const safeLabels = commandNumbers.map((groupNumber) => {
+    const groupKey = groupKeyByNumber?.get(groupNumber);
+    const customLabel = groupKey ? customLabels?.[groupKey] : undefined;
+    return buildSafeLabel(groupNumber, customLabel, locale).safeLabel;
+  });
+
+  return {
+    recordCount: hints.length,
+    canceledCount,
+    commandNumbers,
+    safeLabels,
   };
 }

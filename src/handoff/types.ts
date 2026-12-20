@@ -5,6 +5,7 @@ import type {
   CheckFreshness,
   MissingBranchSide,
   RunStatus,
+  UnlinkedCwdMismatchChronology,
 } from '../core/types';
 
 export type HandoffPresetId = 'brief' | 'checklist' | 'continuation_prompt';
@@ -67,6 +68,9 @@ export interface SafeCaseFact {
   hasTruncatedError: boolean;
   hasEmptyError: boolean;
   hasTooLargeError: boolean;
+  unlinkedCwdMismatchCount: number;
+  unlinkedCwdMismatchChronology: UnlinkedCwdMismatchChronology | null;
+  isVerificationCheck: boolean;
 }
 
 export interface SafeVerifiedCheckFact {
@@ -80,6 +84,7 @@ export interface SafeVerifiedCheckFact {
   recoveryBranchComparison: BranchComparison | null;
   recoveryBranchMissingSide: MissingBranchSide;
   ambiguousOrder?: boolean;
+  unlinkedCwdMismatchChronology?: UnlinkedCwdMismatchChronology | null;
 }
 
 export interface SafeCheckRow {
@@ -95,6 +100,15 @@ export interface SafeCheckRow {
   recoveryBranchMissingSide: MissingBranchSide;
   uncommittedCaveat: boolean;
   hasAmbiguousOrder: boolean;
+  unlinkedCwdMismatchCount: number;
+  unlinkedCwdMismatchChronology: UnlinkedCwdMismatchChronology | null;
+}
+
+export interface SafeCompoundCheckHintSummary {
+  recordCount: number;
+  canceledCount: number;
+  commandNumbers: number[];
+  safeLabels: string[];
 }
 
 export interface HandoffFactBundle {
@@ -110,6 +124,7 @@ export interface HandoffFactBundle {
   hasTruncatedData: boolean;
   externalCandidateCount?: number;
   externalDispatchErrorCount?: number;
+  compoundCheckHints?: SafeCompoundCheckHintSummary | null;
   singleCase: SafeCaseFact | null;
 }
 

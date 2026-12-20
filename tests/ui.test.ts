@@ -12,7 +12,10 @@ import {
   buildNextStepSummary,
   buildWhyInReport,
   classificationToBadge,
+  formatCompoundHintStatus,
+  formatHintTime,
   formatLogRef,
+  formatTimeShort,
   getFilterCounts,
   getVerifiedCheckDisplayState,
   matchesCaseFilter,
@@ -317,5 +320,149 @@ describe('buildWhyInReport intermediate unknown passing branch', () => {
     expect(enWhy).not.toMatch(/latest run passed,\s*but its Git branch is unknown/i);
     expect(ruWhy).toContain('У одного из последующих успешных запусков ветка Git не записана');
     expect(ruWhy).not.toMatch(/Последний запуск прошёл успешно,\s*но ветка неизвестна/i);
+  });
+});
+
+describe('compound check hints helpers and i18n', () => {
+  it('formats valid timestamps via formatTimeShort and missing/invalid values as unknownTime in RU & EN', () => {
+    const validTs = Date.UTC(2026, 5, 1, 12, 34, 56);
+    expect(formatHintTime(validTs, 'ru', ru)).toBe(formatTimeShort(validTs, 'ru'));
+    expect(formatHintTime(validTs, 'en', en)).toBe(formatTimeShort(validTs, 'en'));
+
+    for (const invalid of [Number.NaN, 0, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(formatHintTime(invalid, 'ru', ru)).toBe(ru.units.unknownTime);
+      expect(formatHintTime(invalid, 'en', en)).toBe(en.units.unknownTime);
+    }
+  });
+
+  it('prefixes whole-command status honestly for all run statuses in RU & EN', () => {
+    expect(formatCompoundHintStatus('ok', en)).toBe('Command: Passed');
+    expect(formatCompoundHintStatus('error', en)).toBe('Command: Error');
+    expect(formatCompoundHintStatus('unknown', en)).toBe('Command: Unknown');
+    expect(formatCompoundHintStatus('canceled', en)).toBe('Command: Canceled');
+
+    expect(formatCompoundHintStatus('ok', ru)).toBe('Команда: Успех');
+    expect(formatCompoundHintStatus('error', ru)).toBe('Команда: Ошибка');
+    expect(formatCompoundHintStatus('unknown', ru)).toBe('Команда: Неизвестно');
+    expect(formatCompoundHintStatus('canceled', ru)).toBe('Команда: Отменена');
+  });
+
+  it('defines honest compoundHints dictionaries in RU & EN without claiming test execution on cancel', () => {
+    expect(ru.freshness.compoundHints.title).toBe('Возможные проверки в составных командах');
+    expect(en.freshness.compoundHints.title).toBe('Possible checks in compound commands');
+
+    expect(ru.freshness.compoundHints.explanation).toBe(
+      'Известен результат всей команды. Отдельный результат проверки не записан.'
+    );
+    expect(en.freshness.compoundHints.explanation).toBe(
+      'Only the overall command result is known. No separate check result was recorded.'
+    );
+
+    expect(ru.freshness.compoundHints.recordOne).toBe('запись');
+    expect(ru.freshness.compoundHints.recordFew).toBe('записи');
+    expect(ru.freshness.compoundHints.recordMany).toBe('записей');
+    expect(en.freshness.compoundHints.recordOne).toBe('record');
+    expect(en.freshness.compoundHints.recordFew).toBe('records');
+    expect(en.freshness.compoundHints.recordMany).toBe('records');
+
+    expect(ru.freshness.compoundHints.canceledNote).toBe(
+      'Отменена вся команда — запуск проверки не подтверждён'
+    );
+    expect(en.freshness.compoundHints.canceledNote).toBe(
+      'Whole command canceled — check execution is not confirmed'
+    );
+    expect(ru.freshness.compoundHints.canceledNote).toMatch(/не подтверждён/i);
+    expect(en.freshness.compoundHints.canceledNote).toMatch(/not confirmed/i);
+  });
+});
+
+describe('cwd mismatch UI helpers and diagnostic localization', () => {
+  it('localizes partial mismatch, mixed mismatch + other skipped, and all-mismatch empty files without double counting', () => {
+    const baseDiag: FileDiagnostic = {
+      slot: 1,
+      fileName: 'mismatch.jsonl',
+      sizeBytes: 512,
+      status: 'partial',
+      formats: ['Claude Code'],
+      formatLabel: 'Claude Code',
+      experimental: false,
+      eventCount: 1,
+      badLines: 0,
+      skippedCalls: 1,
+      cwdMismatchCalls: 1,
+      truncatedOutputs: 0,
+      unconfirmedExternalCalls: 0,
+      duplicateFile: false,
+      reasons: [],
+    };
+    expect(localizeDiagnosticReasons(baseDiag, 'ru').join(' ')).toContain('разной рабочей папки');
+    expect(localizeDiagnosticReasons(baseDiag, 'ru').join(' ')).not.toMatch(/потерянн\w*\s+тест/i);
+    expect(localizeDiagnosticReasons(baseDiag, 'en').join(' ')).toContain('differing working directory');
+    expect(localizeDiagnosticReasons(baseDiag, 'en').join(' ')).not.toMatch(/lost\s+test/i);
+
+    const mixedDiag: FileDiagnostic = { ...baseDiag, skippedCalls: 3, cwdMismatchCalls: 1 };
+    expect(localizeDiagnosticReasons(mixedDiag, 'ru').join(' ')).toContain('3, из них не сопоставлено из-за разной рабочей папки');
+    expect(localizeDiagnosticReasons(mixedDiag, 'en').join(' ')).toContain('3, including 1 unpaired due to differing working directory');
+
+    const emptyDiag: FileDiagnostic = { ...baseDiag, status: 'no_commands', eventCount: 0 };
+    expect(localizeDiagnosticReasons(emptyDiag, 'ru')).toHaveLength(1);
+    expect(localizeDiagnosticReasons(emptyDiag, 'ru')[0]).toContain('не удалось сопоставить ни одного вызова');
+    expect(localizeDiagnosticReasons(emptyDiag, 'en')).toHaveLength(1);
+    expect(localizeDiagnosticReasons(emptyDiag, 'en')[0]).toContain('0 confirmed shell commands paired');
+  });
+
+  it('classifies groups with unlinkedCwdMismatch under unresolved and warns on verified checks', () => {
+    const okRun = makeRun({ status: 'ok', statusReason: 'tool_ok', ok: true });
+    const gAfter = makeGroup({
+      key: 'cm1',
+      classification: 'routine_success',
+      hasAmbiguousOrder: false,
+      last: okRun,
+      runs: [okRun, okRun],
+      failCount: 0,
+      passCount: 2,
+      unlinkedCwdMismatch: {
+        count: 1,
+        chronology: 'after_latest',
+        refs: [{ fileSlot: 1, callRef: 'Строка 3', startedAt: 2000, chronology: 'after_latest' }],
+      },
+    });
+    expect(matchesCaseFilter(gAfter, 'unresolved')).toBe(true);
+    expect(matchesCaseFilter(gAfter, 'passedLatest')).toBe(false);
+    expect(getFilterCounts([gAfter]).unresolved).toBe(1);
+    expect(buildWhyInReport(gAfter, 'ru')).toContain('Позже запрошена та же проверка');
+    expect(buildWhyInReport(gAfter, 'en')).toContain('Later request(s) for the same check');
+    expect(buildNextStepSummary(gAfter, 'ru')).toContain('предыдущий успешный запуск');
+    expect(buildNextStepSummary(gAfter, 'en')).toContain('prior passing run');
+
+    const check: VerifiedCheckRef = {
+      groupKey: 'cm1',
+      groupNumber: 1,
+      projectId: 1,
+      agent: 'Claude Code',
+      cmd: 'npm test',
+      startedAt: 1000,
+      completedAt: 1000,
+      fileSlot: 1,
+      callRef: 'Line 1',
+      resultRef: 'Line 2',
+      unlinkedCwdMismatch: gAfter.unlinkedCwdMismatch,
+    };
+    expect(getVerifiedCheckDisplayState(check)).toEqual({
+      kind: 'cwd_mismatch_later',
+      tone: 'warning',
+    });
+    expect(
+      getVerifiedCheckDisplayState({
+        ...check,
+        unlinkedCwdMismatch: {
+          ...gAfter.unlinkedCwdMismatch!,
+          chronology: 'ambiguous',
+        },
+      })
+    ).toEqual({
+      kind: 'cwd_mismatch_ambiguous',
+      tone: 'warning',
+    });
   });
 });

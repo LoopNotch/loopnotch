@@ -16,6 +16,7 @@ interface DiagnosticsBarProps {
   report: AnalysisReport;
   hasGroups: boolean;
   uniqueExternalCount?: number;
+  uniqueCwdMismatchCount?: number;
   resetNonce: number;
   forceOpenNonce?: number;
   locale: Locale;
@@ -42,6 +43,10 @@ function getDiagnosticTone(status: FileDiagnosticStatus): string {
   }
 }
 
+function pluralCallGenRu(n: number): string {
+  return n % 10 === 1 && n % 100 !== 11 ? 'вызова команды' : 'вызовов команд';
+}
+
 export function localizeDiagnosticReasons(
   d: FileDiagnostic,
   locale: Locale
@@ -50,6 +55,9 @@ export function localizeDiagnosticReasons(
   const extUnconf = d.unconfirmedExternalCalls ?? 0;
   const extDispatchErr = d.externalDispatchErrors ?? 0;
   const otherExternal = Math.max(0, extUnconf - extDispatchErr);
+  const cwdMismatch = d.cwdMismatchCalls ?? 0;
+  const otherSkipped = Math.max(0, d.skippedCalls - cwdMismatch);
+  let emittedEmptyCwdMismatch = false;
   const isTooLarge = d.sizeBytes > LIMITS.MAX_FILE_BYTES;
   const isEmpty =
     d.sizeBytes === 0 ||
@@ -97,6 +105,13 @@ export function localizeDiagnosticReasons(
           ? `Format recognized (${d.formats.join(', ')}): 0 supported shell commands found; detected ${otherExternal} external run request(s) without confirmed results (queued receipt does not confirm test outcome or working directory).`
           : `Формат распознан (${d.formats.join(', ')}): поддерживаемых команд оболочки не найдено; внешних запросов запуска без подтверждённого результата: ${otherExternal} (квитанция о постановке в очередь не доказывает итог теста или рабочий каталог).`
       );
+    } else if (cwdMismatch > 0) {
+      emittedEmptyCwdMismatch = true;
+      reasons.push(
+        locale === 'en'
+          ? `Format recognized (${d.formats.join(', ')}): 0 confirmed shell commands paired — ${cwdMismatch} command call(s) had differing working directories between request and result (not counted as confirmed runs).`
+          : `Формат распознан (${d.formats.join(', ')}): не удалось сопоставить ни одного вызова команды оболочки — у ${cwdMismatch} ${pluralCallGenRu(cwdMismatch)} различается рабочая папка между запросом и результатом (не засчитаны в подтверждённые запуски).`
+      );
     } else {
       reasons.push(
         locale === 'en'
@@ -129,12 +144,34 @@ export function localizeDiagnosticReasons(
     );
   }
 
-  if (d.skippedCalls > 0) {
-    reasons.push(
-      locale === 'en'
-        ? `Skipped or incomplete command calls: ${d.skippedCalls}.`
-        : `Пропущенных или незавершённых вызовов команд: ${d.skippedCalls}.`
-    );
+  if (emittedEmptyCwdMismatch) {
+    if (otherSkipped > 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Other skipped or incomplete command calls: ${otherSkipped}.`
+          : `Других пропущенных или незавершённых вызовов команд: ${otherSkipped}.`
+      );
+    }
+  } else if (d.skippedCalls > 0) {
+    if (cwdMismatch > 0 && otherSkipped === 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Command calls unpaired due to differing working directory between request and result: ${cwdMismatch} (not counted as confirmed runs).`
+          : `Вызовов команд без сопоставления из-за разной рабочей папки у запроса и результата: ${cwdMismatch} (не засчитаны в подтверждённые запуски).`
+      );
+    } else if (cwdMismatch > 0 && otherSkipped > 0) {
+      reasons.push(
+        locale === 'en'
+          ? `Skipped or incomplete command calls: ${d.skippedCalls}, including ${cwdMismatch} unpaired due to differing working directory between request and result (not counted as confirmed runs).`
+          : `Пропущенных или незавершённых вызовов команд: ${d.skippedCalls}, из них не сопоставлено из-за разной рабочей папки у запроса и результата: ${cwdMismatch} (не засчитаны в подтверждённые запуски).`
+      );
+    } else {
+      reasons.push(
+        locale === 'en'
+          ? `Skipped or incomplete command calls: ${d.skippedCalls}.`
+          : `Пропущенных или незавершённых вызовов команд: ${d.skippedCalls}.`
+      );
+    }
   }
 
   if (d.truncatedOutputs > 0) {
@@ -170,6 +207,7 @@ export function DiagnosticsBar({
   report,
   hasGroups,
   uniqueExternalCount,
+  uniqueCwdMismatchCount,
   resetNonce,
   forceOpenNonce = 0,
   locale,
@@ -184,17 +222,23 @@ export function DiagnosticsBar({
   };
   let totalExternalUnconfirmed = 0;
   let totalExternalDispatchErrors = 0;
+  let totalCwdMismatch = 0;
 
   for (const d of diagnostics) {
     counts[d.status]++;
     totalExternalUnconfirmed += d.unconfirmedExternalCalls ?? 0;
     totalExternalDispatchErrors += d.externalDispatchErrors ?? 0;
+    totalCwdMismatch += d.cwdMismatchCalls ?? 0;
   }
 
   const effectiveUniqueExternal =
     typeof uniqueExternalCount === 'number'
       ? uniqueExternalCount
       : totalExternalUnconfirmed;
+  const effectiveUniqueCwdMismatch =
+    typeof uniqueCwdMismatchCount === 'number'
+      ? uniqueCwdMismatchCount
+      : totalCwdMismatch;
 
   const hasIssues =
     counts.partial > 0 ||
@@ -268,6 +312,18 @@ export function DiagnosticsBar({
                   </span>
                 </span>
               )}
+              {totalCwdMismatch > 0 && (
+                <span className="status-badge is-compact tone-warning">
+                  <WarningIcon size={12} />
+                  <span>
+                    {dict.diagnostics.cwdMismatchPill}:{' '}
+                    {effectiveUniqueCwdMismatch}
+                    {totalCwdMismatch > effectiveUniqueCwdMismatch
+                      ? ` (${dict.diagnostics.rawInFilesPrefix} ${totalCwdMismatch})`
+                      : ''}
+                  </span>
+                </span>
+              )}
               {totalExternalDispatchErrors > 0 && (
                 <span className="status-badge is-compact tone-warning">
                   <WarningIcon size={12} />
@@ -335,6 +391,9 @@ export function DiagnosticsBar({
                   <span>·</span>
                   <span>
                     {dict.diagnostics.skippedCallsLabel} {d.skippedCalls}
+                    {(d.cwdMismatchCalls ?? 0) > 0
+                      ? ` (${dict.diagnostics.cwdMismatchInSkippedLabel} ${d.cwdMismatchCalls})`
+                      : ''}
                   </span>
                   {d.truncatedOutputs > 0 && (
                     <>

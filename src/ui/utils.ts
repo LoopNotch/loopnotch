@@ -56,6 +56,12 @@ export function isAmbiguousOrderGroup(
   );
 }
 
+export function hasUnlinkedCwdMismatch(
+  item: Pick<CommandGroup, 'unlinkedCwdMismatch'>
+): boolean {
+  return Boolean(item.unlinkedCwdMismatch && item.unlinkedCwdMismatch.count > 0);
+}
+
 /**
  * Bidirectionally localizes structured adapter log references between RU and EN,
  * including arrow-joined ranges such as "Line 1 → Line 2".
@@ -93,6 +99,8 @@ export type VerifiedCheckDisplayKind =
   | 'branch_unknown'
   | 'different_branch'
   | 'different_commit'
+  | 'cwd_mismatch_later'
+  | 'cwd_mismatch_ambiguous'
   | 'unconfirmed';
 
 export interface VerifiedCheckDisplayState {
@@ -102,13 +110,22 @@ export interface VerifiedCheckDisplayState {
 
 /**
  * Classifies how the project's last successful check should be displayed so
- * an unknown-branch or cross-branch pass is never shown as a confirmed fix.
+ * an unknown-branch, cross-branch, or cwd-mismatch pass is never shown as a confirmed fix.
  */
 export function getVerifiedCheckDisplayState(
   check: VerifiedCheckRef
 ): VerifiedCheckDisplayState {
   if (check.ambiguousOrder) {
     return { kind: 'unconfirmed', tone: 'warning' };
+  }
+  if (check.unlinkedCwdMismatch && check.unlinkedCwdMismatch.count > 0) {
+    return {
+      kind:
+        check.unlinkedCwdMismatch.chronology === 'after_latest'
+          ? 'cwd_mismatch_later'
+          : 'cwd_mismatch_ambiguous',
+      tone: 'warning',
+    };
   }
   const hasBranch =
     typeof check.gitBranch === 'string' && check.gitBranch.trim() !== '';
@@ -156,14 +173,16 @@ export function matchesCaseFilter(
         group.last.ok !== true ||
         isAmbiguousOrderGroup(group) ||
         group.classification === 'cross_branch_unconfirmed' ||
-        isUnconfirmedRecoveryBranch(group)
+        isUnconfirmedRecoveryBranch(group) ||
+        hasUnlinkedCwdMismatch(group)
       );
     case 'passedLatest':
       return (
         group.last.ok === true &&
         !isAmbiguousOrderGroup(group) &&
         group.classification !== 'cross_branch_unconfirmed' &&
-        !isUnconfirmedRecoveryBranch(group)
+        !isUnconfirmedRecoveryBranch(group) &&
+        !hasUnlinkedCwdMismatch(group)
       );
   }
 }
@@ -184,7 +203,8 @@ export function getFilterCounts(
         g.last.ok !== true ||
         isAmbiguousOrderGroup(g) ||
         g.classification === 'cross_branch_unconfirmed' ||
-        isUnconfirmedRecoveryBranch(g)
+        isUnconfirmedRecoveryBranch(g) ||
+        hasUnlinkedCwdMismatch(g)
       ) {
         unresolved++;
       } else {
@@ -229,6 +249,24 @@ export function formatTimeShort(ts: number, locale: Locale): string {
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+export function formatHintTime(
+  startedAt: number,
+  locale: Locale,
+  dict: Dictionary
+): string {
+  if (!Number.isFinite(startedAt) || startedAt <= 0) {
+    return dict.units.unknownTime;
+  }
+  return formatTimeShort(startedAt, locale);
+}
+
+export function formatCompoundHintStatus(
+  status: RunStatus,
+  dict: Dictionary
+): string {
+  return `${dict.freshness.compoundHints.commandStatusPrefix} ${dict.statuses[status]}`;
 }
 
 export function formatDateLong(ts: number, locale: Locale): string {
@@ -423,6 +461,43 @@ export function buildWhyInReport(
         : 'Последний запуск прошёл успешно, но ветка более ранней ошибки неизвестна — нельзя подтвердить ни совпадение, ни различие веток, исходная проверка не закрыта.'
     );
   }
+  if (group.unlinkedCwdMismatch && group.unlinkedCwdMismatch.count > 0) {
+    const mismatch = group.unlinkedCwdMismatch;
+    const isCheck = group.isVerificationCheck;
+    const refsText = mismatch.refs
+      .map((ref) =>
+        locale === 'en'
+          ? `File ${ref.fileSlot} · ${formatLogRef(ref.callRef, 'en')}`
+          : `Файл ${ref.fileSlot} · ${formatLogRef(ref.callRef, 'ru')}`
+      )
+      .join(', ');
+    if (locale === 'en') {
+      const noun = isCheck ? 'check' : 'command';
+      if (mismatch.chronology === 'after_latest') {
+        parts.push(
+          `Only the previous confirmed run is known in this directory. Later request(s) for the same ${noun} (${refsText}) only matched response(s) under a different working directory and cannot be linked here.`
+        );
+      } else {
+        parts.push(
+          `Unlinked request(s) for the same ${noun} (${refsText}) only matched response(s) under a different working directory; chronology is ambiguous, so it is unknown which call ran later.`
+        );
+      }
+    } else {
+      const nounGen = isCheck ? 'той же проверки' : 'той же команды';
+      const nounAcc = isCheck ? 'та же проверка' : 'та же команда';
+      if (mismatch.chronology === 'after_latest') {
+        parts.push(
+          mismatch.count > 1
+            ? `В этой папке известен только результат предыдущего подтверждённого запуска. Позже зафиксированы запросы ${nounGen} (${refsText}), но ответ для них пришёл с другой рабочей папкой — результат нельзя связать с этой папкой.`
+            : `В этой папке известен только результат предыдущего подтверждённого запуска. Позже запрошена ${nounAcc} (${refsText}), но ответ пришёл с другой рабочей папкой — результат нельзя связать с этой папкой.`
+        );
+      } else {
+        parts.push(
+          `Есть несопоставленные запросы ${nounGen} (${refsText}) с ответом под другой рабочей папкой; хронология неоднозначна — нельзя утверждать, какой вызов был позже.`
+        );
+      }
+    }
+  }
   if (group.hasParallelRuns) {
     parts.push(
       locale === 'en'
@@ -479,6 +554,15 @@ export function buildNextStepSummary(
     return locale === 'en'
       ? 'Confirm the target branch and verify whether the passing run applies to it before relying on this result.'
       : 'Уточните целевую ветку и проверьте, относится ли успешный запуск к нужной ветке, прежде чем опираться на этот результат.';
+  }
+  if (group.last.status === 'ok' && hasUnlinkedCwdMismatch(group)) {
+    return group.unlinkedCwdMismatch?.chronology === 'after_latest'
+      ? locale === 'en'
+        ? 'Only the prior passing run is known in this directory; a later call only matched a response under a different working directory. Inspect the source log and re-run this command in the target directory if needed.'
+        : 'В этой папке известен только предыдущий успешный запуск; более поздний вызов совпал только с ответом под другой рабочей папкой. Проверьте исходный журнал и при необходимости повторите команду в целевой папке.'
+      : locale === 'en'
+        ? 'An unlinked call only matched a response under a different working directory and order is ambiguous. Inspect the source log and re-run this command in the target directory if needed.'
+        : 'Есть несопоставленный вызов с ответом под другой рабочей папкой, и порядок неоднозначен. Проверьте исходный журнал и при необходимости повторите команду в целевой папке.';
   }
   switch (group.last.status) {
     case 'error':

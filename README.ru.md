@@ -1,12 +1,14 @@
 # <img src="https://loopnotch.github.io/brand/favicon.svg" width="36" height="36" alt="" align="absmiddle"> LoopNotch
 
-**Тест прошёл. А на какой ветке он падал?**
+**Команда вернула код 1. Тест вообще запустился?**
 
 LoopNotch сравнивает команды из разных сессий ИИ-агентов, группирует одинаковые ошибки и показывает, на какой ветке прошёл тест. Подготовьте сводку следующему агенту или добавьте отчёт ccusage, чтобы выбрать, какую сессию проверить первой.
 
-[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.5.0/LoopNotch.html) · [Релиз v0.5.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.5.0) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
+[Скачать LoopNotch.html](https://github.com/LoopNotch/loopnotch/releases/download/v0.6.0/LoopNotch.html) · [Релиз v0.6.0](https://github.com/LoopNotch/loopnotch/releases/tag/v0.6.0) · [Сайт](https://loopnotch.github.io/?lang=ru) · [English](README.md)
 
-**Новое в 0.5.0.** LoopNotch предлагает, что проверить первым. Откройте основания рекомендации, чтобы перейти к запускам в журнале и увидеть, каких данных не хватает. Для запросов Claude Code `mcp__pilot__run` с квитанцией о постановке в очередь результат остаётся неизвестным.
+**Новое в 0.6.0.** В команде `cd ui && npm test` мог завершиться ошибкой уже первый шаг. LoopNotch показывает возможные проверки отдельно. Если рабочая папка ответа Claude Code отличается от папки запроса, предыдущий успех остаётся в истории, а новый результат требует проверки.
+
+[Измените две строки в интерактивном примере](https://loopnotch.github.io/?lang=ru#checks) или импортируйте отдельно [вымышленный журнал](examples/05-agent-checks.jsonl) из ZIP. Посмотрите, почему нельзя считать повторный запуск успешным.
 
 **Отслеживание ветки.** После `git switch -q main && pytest -q` код ошибки может относиться к тесту, хотя ветка уже сменилась. LoopNotch сбрасывает прежние ветку и коммит, пока в журнале не появятся новые сведения. Прошедший тест остаётся видимым, а исходная ошибка остаётся открытой.
 
@@ -37,7 +39,7 @@ LoopNotch сравнивает команды из разных сессий И�
 | OpenCode | Экспорт сессии в JSON (v1 / v2) | Да | Нет (обычный разбор работает как раньше) |
 | Antigravity · экспериментально | Один транскрипт JSONL на сессию | Да | Нет (обычный разбор работает как раньше) |
 
-[Где искать файлы и формат `ccusage`](docs/formats.ru.md) · [Четыре вымышленных примера](examples/)
+[Где искать файлы и формат `ccusage`](docs/formats.ru.md) · [Пять вымышленных примеров](examples/)
 
 **Границы отчёта.** Повторный запуск может быть проверкой исправления. Ветки и коммиты определяются только по записям в выбранных файлах. Текущее содержимое рабочей копии Git и незакоммиченные правки за пределами журналов программе недоступны. Отсутствие результата остаётся неизвестным.
 
@@ -123,11 +125,11 @@ node Tests.cjs
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.5.0-bundle.zip` с `dist\SHA256SUMS.txt`.)*
+*(На macOS используйте `shasum -a 256 -c SHA256SUMS.txt`; на Windows сверьте `Get-FileHash dist\LoopNotch.html` и `Get-FileHash dist\LoopNotch-0.6.0-bundle.zip` с `dist\SHA256SUMS.txt`.)*
 
 Затем проверьте автономный HTML без сети:
 
-1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.5.0-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
+1. Откройте `LoopNotch.html` (или распакуйте `dist/LoopNotch-0.6.0-bundle.zip` в чистую папку и откройте `LoopNotch.html`) по `file://` с отключённой сетью (или DevTools → Network → Offline).
 2. Убедитесь в отсутствии сетевых запросов в DevTools.
 3. Проверьте демо **Atlas**, переключитесь на **Учебный пример (вымышленный)**, включите **Сначала сессии с открытыми проверками**, удалите отчёт `ccusage` (убедившись, что анализ журналов сохранился) и нажмите **Очистить** для полного сброса состояния в памяти.
 
@@ -135,4 +137,4 @@ node Tests.cjs
 
 ## Лицензия
 
-LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.5.0](https://github.com/LoopNotch/loopnotch/tree/v0.5.0). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).
+LoopNotch распространяется под [Mozilla Public License 2.0](LICENSE). [Исходники v0.6.0](https://github.com/LoopNotch/loopnotch/tree/v0.6.0). Для Preact действует [лицензия MIT](THIRD_PARTY_NOTICES.txt).

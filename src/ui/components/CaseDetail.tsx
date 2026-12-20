@@ -5,7 +5,12 @@ import {
   type FindingEvidenceRef,
   type ReviewFinding,
 } from '../../core/findings';
-import { LIMITS, type CommandGroup, type FileDiagnostic } from '../../core/types';
+import {
+  LIMITS,
+  type CommandGroup,
+  type FileDiagnostic,
+  type UnconfirmedCwdMismatchSafeRef,
+} from '../../core/types';
 import type { DraftStore } from '../../handoff/index';
 import type { Dictionary, Locale } from '../../i18n/index';
 import {
@@ -21,6 +26,7 @@ import {
   getFreshnessTone,
   getStatusTone,
   getVerifiedCheckDisplayState,
+  hasUnlinkedCwdMismatch,
   isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
 } from '../utils';
@@ -37,6 +43,8 @@ interface CaseDetailProps {
   externalFindings?: readonly ReviewFinding[];
   externalCandidateCount?: number;
   externalDispatchErrorCount?: number;
+  unconfirmedCwdMismatchCount?: number;
+  unconfirmedCwdMismatchRefs?: readonly UnconfirmedCwdMismatchSafeRef[];
   diagnostics?: readonly FileDiagnostic[];
   focusedRunIndex?: number | null;
   focusNonce?: number;
@@ -93,6 +101,8 @@ export function CaseDetail({
   externalFindings = [],
   externalCandidateCount = 0,
   externalDispatchErrorCount = 0,
+  unconfirmedCwdMismatchCount = 0,
+  unconfirmedCwdMismatchRefs = [],
   diagnostics = [],
   focusedRunIndex = null,
   focusNonce = 0,
@@ -127,6 +137,7 @@ export function CaseDetail({
     }
 
     const hasExternalAny = externalCandidateCount > 0 || externalFindings.length > 0;
+    const hasCwdMismatchOnly = !hasAnyGroups && unconfirmedCwdMismatchCount > 0;
     const hasDispatchErrors = externalDispatchErrorCount > 0;
     const hasQueuedOrOther = externalCandidateCount > externalDispatchErrorCount;
     const hasRecognizedNoCommands =
@@ -135,39 +146,99 @@ export function CaseDetail({
       !hasAnyGroups &&
       diagnostics.length > 0 &&
       !hasRecognizedNoCommands &&
-      !hasExternalAny;
+      !hasExternalAny &&
+      !hasCwdMismatchOnly;
     const emptyTitle = hasAnyGroups
       ? dict.caseDetail.emptyFilteredTitle
-      : hasExternalAny
-        ? hasDispatchErrors && hasQueuedOrOther
-          ? dict.reviewAction.externalMixedHeading
-          : hasDispatchErrors
-            ? dict.reviewAction.externalDispatchOnlyHeading
-            : dict.reviewAction.externalOnlyHeading
-        : hasRecognizedNoCommands
-          ? dict.reviewAction.noCommandsHeading
-          : hasUnreadableOnly
-            ? dict.reviewAction.unreadableHeading
-            : dict.caseDetail.emptyNoDataTitle;
+      : hasCwdMismatchOnly && hasExternalAny
+        ? dict.reviewAction.cwdMismatchMixedHeading
+        : hasCwdMismatchOnly
+          ? dict.reviewAction.cwdMismatchOnlyHeading
+          : hasExternalAny
+            ? hasDispatchErrors && hasQueuedOrOther
+              ? dict.reviewAction.externalMixedHeading
+              : hasDispatchErrors
+                ? dict.reviewAction.externalDispatchOnlyHeading
+                : dict.reviewAction.externalOnlyHeading
+            : hasRecognizedNoCommands
+              ? dict.reviewAction.noCommandsHeading
+              : hasUnreadableOnly
+                ? dict.reviewAction.unreadableHeading
+                : dict.caseDetail.emptyNoDataTitle;
     const emptyBody = hasAnyGroups
       ? dict.caseDetail.emptyFilteredBody
-      : hasExternalAny
-        ? hasDispatchErrors && hasQueuedOrOther
-          ? dict.reviewAction.externalMixedBody
-          : hasDispatchErrors
-            ? dict.reviewAction.externalDispatchOnlyBody
-            : dict.reviewAction.externalOnlyBody
-        : hasRecognizedNoCommands
-          ? dict.reviewAction.noCommandsBody
-          : hasUnreadableOnly
-            ? dict.reviewAction.unreadableBody
-            : dict.caseDetail.emptyNoDataBody;
+      : hasCwdMismatchOnly && hasExternalAny
+        ? dict.reviewAction.cwdMismatchMixedBody
+        : hasCwdMismatchOnly
+          ? dict.reviewAction.cwdMismatchOnlyBody
+          : hasExternalAny
+            ? hasDispatchErrors && hasQueuedOrOther
+              ? dict.reviewAction.externalMixedBody
+              : hasDispatchErrors
+                ? dict.reviewAction.externalDispatchOnlyBody
+                : dict.reviewAction.externalOnlyBody
+            : hasRecognizedNoCommands
+              ? dict.reviewAction.noCommandsBody
+              : hasUnreadableOnly
+                ? dict.reviewAction.unreadableBody
+                : dict.caseDetail.emptyNoDataBody;
 
     return (
       <article className="detail-pane is-empty" aria-live="polite">
         <div className="empty-detail-box">
           <h2>{emptyTitle}</h2>
           <p className="muted-text">{emptyBody}</p>
+          {hasCwdMismatchOnly && (
+            <div className="empty-external-findings">
+              <section
+                className="external-finding-card"
+                aria-label={dict.reviewAction.cwdMismatchEmptyCardTitle}
+              >
+                <div className="external-finding-head">
+                  <h3 className="external-finding-title">
+                    {dict.reviewAction.cwdMismatchEmptyCardTitle} ({unconfirmedCwdMismatchCount})
+                  </h3>
+                  <span className="status-badge is-compact tone-warning">
+                    <WarningIcon size={12} />
+                    <span>
+                      {locale === 'en' ? 'Insufficient data' : 'Недостаточно данных'}
+                    </span>
+                  </span>
+                </div>
+                <dl className="evidence-grid">
+                  <div>
+                    <dt>{dict.caseEvidence.visibleLabel}</dt>
+                    <dd>{dict.reviewAction.cwdMismatchEmptyVisible}</dd>
+                  </div>
+                  <div>
+                    <dt>{dict.caseEvidence.unknownLabel}</dt>
+                    <dd>{dict.reviewAction.cwdMismatchEmptyUnknown}</dd>
+                  </div>
+                  <div>
+                    <dt>{dict.caseEvidence.checkLabel}</dt>
+                    <dd>{dict.reviewAction.cwdMismatchEmptyCheck}</dd>
+                  </div>
+                </dl>
+                {unconfirmedCwdMismatchRefs.length > 0 && (
+                  <div className="external-finding-refs">
+                    <span className="evidence-refs-label">
+                      {dict.caseEvidence.evidenceLabel}:
+                    </span>
+                    {unconfirmedCwdMismatchRefs.map((ref, idx) => (
+                      <span
+                        key={`${ref.fileSlot}-${ref.callRef}-${idx}`}
+                        className="external-finding-ref-chip"
+                      >
+                        {dict.caseEvidence.unlinkedCallRefPrefix} ·{' '}
+                        {dict.caseDetail.filePrefix} {ref.fileSlot} ·{' '}
+                        {formatLogRef(ref.callRef, locale)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          )}
           {!hasAnyGroups && externalFindings.length > 0 && (
             <div className="empty-external-findings">
               {externalFindings.map((f) => {
@@ -300,16 +371,24 @@ export function CaseDetail({
         ? dict.caseDetail.verifiedCheckDifferentBranch
         : verifiedState.kind === 'different_commit'
           ? dict.caseDetail.verifiedCheckDifferentCommit
-          : verifiedState.kind === 'unconfirmed'
-            ? dict.caseDetail.verifiedCheckRelevanceUnconfirmed
-            : null
+          : verifiedState.kind === 'cwd_mismatch_later'
+            ? dict.caseDetail.verifiedCheckCwdMismatchLater
+            : verifiedState.kind === 'cwd_mismatch_ambiguous'
+              ? dict.caseDetail.verifiedCheckCwdMismatchAmbiguous
+              : verifiedState.kind === 'unconfirmed'
+                ? dict.caseDetail.verifiedCheckRelevanceUnconfirmed
+                : null
     : null;
   const status = group.last.status;
   const isAmbiguousOrder = isAmbiguousOrderGroup(group);
   const isCrossBranch = group.classification === 'cross_branch_unconfirmed';
   const hasUnknownBranch = isUnconfirmedRecoveryBranch(group);
+  const hasCwdMismatch = hasUnlinkedCwdMismatch(group);
+  const cwdMismatchInfo = group.unlinkedCwdMismatch ?? null;
+  const hasCwdMismatchOnOk =
+    status === 'ok' && hasCwdMismatch && !isAmbiguousOrder && !isCrossBranch && !hasUnknownBranch;
   const hasBranchAmbiguity = isCrossBranch || hasUnknownBranch;
-  const hasWarningVerdict = isAmbiguousOrder || hasBranchAmbiguity;
+  const hasWarningVerdict = isAmbiguousOrder || hasBranchAmbiguity || hasCwdMismatchOnOk;
   const showUnknownLastBranch =
     !group.last.gitBranch && (group.branches.length > 0 || hasUnknownBranch);
   const verdictTone = hasWarningVerdict ? 'warning' : getStatusTone(status);
@@ -323,9 +402,13 @@ export function CaseDetail({
     ? dict.classifications.ambiguous_order
     : hasUnknownBranch
       ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-      : group.classification === 'single_run'
-        ? dict.statuses[status]
-        : dict.classifications[group.classification];
+      : hasCwdMismatchOnOk && cwdMismatchInfo
+        ? cwdMismatchInfo.chronology === 'after_latest'
+          ? dict.caseDetail.cwdMismatchPriorPassVerdict
+          : dict.caseDetail.cwdMismatchAmbiguousVerdict
+        : group.classification === 'single_run'
+          ? dict.statuses[status]
+          : dict.classifications[group.classification];
   const note = buildWhyInReport(group, locale, !(isDemo && oneError));
   const primaryFinding = findings[0] ?? null;
   const renderedPrimary = primaryFinding
@@ -338,10 +421,13 @@ export function CaseDetail({
       continue;
     }
     for (const ref of f.evidenceRefs) {
-      if (ref.kind !== 'run' || ref.groupNumber === null || ref.runIndex === null) {
+      if (ref.kind === 'external_candidate') {
         continue;
       }
-      const key = `${ref.groupNumber}:${ref.runIndex}:${ref.fileSlot}:${ref.callRef}`;
+      if (ref.kind === 'run' && (ref.groupNumber === null || ref.runIndex === null)) {
+        continue;
+      }
+      const key = `${ref.kind}:${ref.groupNumber}:${ref.runIndex}:${ref.fileSlot}:${ref.callRef}`;
       if (seenRefKeys.has(key)) continue;
       seenRefKeys.add(key);
       evidenceRefs.push(ref);
@@ -430,7 +516,7 @@ export function CaseDetail({
           {group.freshness && (
             <span
               className={`status-badge is-compact tone-${
-                hasBranchAmbiguity &&
+                (hasBranchAmbiguity || hasCwdMismatchOnOk) &&
                 (group.freshness === 'matches_known_version' ||
                   group.freshness === 'same_branch_commit_unknown')
                   ? 'neutral'
@@ -438,11 +524,15 @@ export function CaseDetail({
               }`}
               title={dict.freshness.descriptions[group.freshness]}
             >
-              {hasBranchAmbiguity && group.freshness === 'matches_known_version'
-                ? `${dict.freshness.latestRunPrefix} ${dict.freshness.labels[group.freshness]}`
-                : hasBranchAmbiguity && group.freshness === 'same_branch_commit_unknown'
-                  ? dict.freshness.sameBranchNoCommitAmbiguous
-                  : dict.freshness.labels[group.freshness]}
+              {hasCwdMismatchOnOk &&
+              (group.freshness === 'matches_known_version' ||
+                group.freshness === 'same_branch_commit_unknown')
+                ? `${dict.freshness.priorRunFreshnessPrefix} ${dict.freshness.labels[group.freshness]}`
+                : hasBranchAmbiguity && group.freshness === 'matches_known_version'
+                  ? `${dict.freshness.latestRunPrefix} ${dict.freshness.labels[group.freshness]}`
+                  : hasBranchAmbiguity && group.freshness === 'same_branch_commit_unknown'
+                    ? dict.freshness.sameBranchNoCommitAmbiguous
+                    : dict.freshness.labels[group.freshness]}
             </span>
           )}
           {group.hasParallelRuns && (
@@ -493,6 +583,18 @@ export function CaseDetail({
                 {dict.caseEvidence.evidenceLabel}:
               </span>
               {evidenceRefs.map((ref) => {
+                if (ref.kind === 'unlinked_call') {
+                  return (
+                    <span
+                      key={`unlinked-${ref.fileSlot}-${ref.callRef}`}
+                      className="external-finding-ref-chip"
+                    >
+                      {dict.caseEvidence.unlinkedCallRefPrefix} ·{' '}
+                      {dict.caseDetail.filePrefix} {ref.fileSlot} ·{' '}
+                      {formatLogRef(ref.callRef, locale)}
+                    </span>
+                  );
+                }
                 const isSameGroup = ref.groupNumber === group.number;
                 const refLabel = `${dict.caseEvidence.jumpToRunPrefix} #${(ref.runIndex ?? 0) + 1} · ${dict.caseDetail.filePrefix} ${ref.fileSlot} · ${formatLogRef(ref.callRef, locale)}`;
                 return (
@@ -520,6 +622,18 @@ export function CaseDetail({
           {isAmbiguousOrder && (
             <p className="case-evidence-inline-note">
               {dict.caseDetail.ambiguousOrderBanner}
+            </p>
+          )}
+
+          {status !== 'ok' && cwdMismatchInfo && cwdMismatchInfo.count > 0 && (
+            <p className="case-evidence-inline-note">
+              {cwdMismatchInfo.chronology === 'after_latest'
+                ? group.isVerificationCheck
+                  ? dict.freshness.cwdMismatchLaterNote
+                  : dict.freshness.cwdMismatchLaterCommandNote
+                : group.isVerificationCheck
+                  ? dict.freshness.cwdMismatchAmbiguousNote
+                  : dict.freshness.cwdMismatchAmbiguousCommandNote}
             </p>
           )}
 

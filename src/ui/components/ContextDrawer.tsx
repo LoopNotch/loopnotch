@@ -13,6 +13,7 @@ import type { Dictionary, Locale } from '../../i18n/index';
 import {
   classificationToBadge,
   getCaseSafeTitle,
+  hasUnlinkedCwdMismatch,
   isAmbiguousOrderGroup,
   isUnconfirmedRecoveryBranch,
 } from '../utils';
@@ -277,16 +278,22 @@ export function ContextDrawer({
                   );
                   const isAmbiguousOrder = isAmbiguousOrderGroup(group);
                   const isUnknownBranch = isUnconfirmedRecoveryBranch(group);
+                  const isCwdMismatchOnOk =
+                    group.last.status === 'ok' && hasUnlinkedCwdMismatch(group);
                   const badge = classificationToBadge(group.classification);
                   const badgeTone =
-                    isAmbiguousOrder || isUnknownBranch
+                    isAmbiguousOrder || isUnknownBranch || isCwdMismatchOnOk
                       ? 'tone-warning'
                       : getBadgeTone(badge);
                   const badgeLabel = isAmbiguousOrder
                     ? dict.classifications.ambiguous_order
                     : isUnknownBranch
                       ? dict.caseDetail.unknownBranchUnconfirmedVerdict
-                      : dict.handoffBadges[badge];
+                      : isCwdMismatchOnOk
+                        ? group.unlinkedCwdMismatch?.chronology === 'after_latest'
+                          ? dict.caseDetail.cwdMismatchPriorPassVerdict
+                          : dict.caseDetail.cwdMismatchAmbiguousVerdict
+                        : dict.handoffBadges[badge];
                   const customLabel = customLabels[group.key] ?? '';
                   const safeTitle = getCaseSafeTitle(
                     group,
